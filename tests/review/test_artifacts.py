@@ -1,0 +1,108 @@
+"""Bind the bytes in the chosen project repository and at the chosen revision."""
+
+from hashlib import sha256
+from pathlib import Path
+
+import pytest
+
+from flows.review.artifacts import BindingError, bind_live_file, bind_revision
+
+
+pytestmark = pytest.mark.usefixtures("binding_environment")
+BODY = b"# Review artifact\n"
+SHA256 = sha256(BODY).hexdigest()
+FLOW_STATE = Path(__file__).resolve().parents[2] / "bin" / "flow-state"
+
+
+def file_at(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(BODY)
+    return path
+
+
+def identity(ref):
+    return ref["repository"], ref["path"], ref["blob"]
+
+
+def test_shared_records_pin_survives_deleted_file(scratch):
+    records = scratch.repository("records")
+    scratch.commit(records)
+    checkout, task = scratch.project("alpha", records=records)
+    scratch.project("beta", records=records)
+    assert scratch.tasks(checkout, "where", records)["project"] is None
+    spec = file_at(records / "alpha" / "spec.md")
+    file_at(records / "beta" / "spec.md")
+    revision = scratch.commit(records)
+    blob = scratch.git(records, "hash-object", spec)
+    expected = ("alpha:records", "alpha/spec.md", blob)
+    ref = {"path": "alpha/spec.md", "sha256": SHA256}
+    assert identity(bind_revision(task, "spec", ref, checkout)) == expected
+    assert identity(bind_live_file(spec, blob)) == expected
+    spec.unlink()
+    assert identity(bind_revision(task, "spec", {**ref, "commit": revision}, checkout)) == expected
+
+    for invalid in (
+        {**ref, "path": "beta/spec.md", "commit": revision},
+        {**ref, "path": "alpha/../beta/spec.md", "commit": revision},
+        {**ref, "path": "alpha/missing.md", "commit": revision},
+        {**ref, "commit": "3" * 40},
+        {**ref, "commit": scratch.git(records, "rev-parse", "HEAD^{tree}")},
+        {**ref, "sha256": "e" * 64, "commit": revision},
+    ):
+        with pytest.raises(BindingError):
+            bind_revision(task, "spec", invalid, checkout)
+
+
+def test_code_pin_uses_selected_checkout_and_live_uses_own_repository(scratch):
+    records = scratch.repository("records")
+    scratch.commit(records)
+    checkout, task = scratch.project("alpha", records=records)
+    spec = file_at(checkout / "spec.md")
+    revision = scratch.commit(checkout)
+    blob = scratch.git(checkout, "hash-object", spec)
+    ref = {"path": "spec.md", "sha256": SHA256}
+    expected = ("alpha:code", "spec.md", blob)
+    assert identity(bind_revision(task, "spec", {**ref, "path": str(spec)}, checkout)) == expected
+    assert identity(bind_revision(task, "spec", {**ref, "repo": str(checkout)}, checkout)) == expected
+    assert identity(bind_live_file(spec, blob)) == expected
+    file_at(records / "alpha" / "spec.md")
+    assert bind_live_file(records / "alpha" / "spec.md", blob)["repository"] == "alpha:records"
+    with pytest.raises(BindingError):
+        bind_live_file(spec, "e" * 40)
+    spec.unlink()
+    pinned = {**ref, "commit": revision}
+    assert identity(bind_revision(task, "plan", {**pinned, "repo": str(checkout)}, checkout)) == expected
+    with pytest.raises(BindingError, match="alpha:records"):
+        bind_revision(task, "plan", pinned, checkout)
+
+
+def test_in_tree_and_linked_worktree_share_repository_label(scratch):
+    checkout, task = scratch.project("alpha")
+    spec = file_at(checkout / "spec.md")
+    revision = scratch.commit(checkout)
+    blob = scratch.git(checkout, "hash-object", spec)
+    worktree = scratch.root / "worktree"
+    scratch.git(checkout, "worktree", "add", "--detach", worktree, revision)
+    ref = {"path": "spec.md", "sha256": SHA256, "repo": str(worktree)}
+    expected = ("alpha:records", "spec.md", blob)
+    assert identity(bind_revision(task, "spec", ref, worktree)) == expected
+    assert identity(bind_revision(task, "spec", {**ref, "commit": revision}, worktree)) == expected
+    assert identity(bind_live_file(worktree / "spec.md", blob)) == expected
+    assert identity(bind_live_file(spec, blob)) == expected
+
+
+def test_unregistered_live_file_refused(scratch):
+    checkout, task = scratch.project("alpha")
+    elsewhere = scratch.repository("unknown")
+    spec = file_at(elsewhere / "spec.md")
+    with pytest.raises(BindingError, match="registered project"):
+        bind_revision(task, "spec", {"path": str(spec), "sha256": SHA256}, checkout)
+
+
+def test_implementation_uses_flow_state_fingerprint(scratch):
+    checkout, task = scratch.project("alpha")
+    tree = scratch.run(checkout, FLOW_STATE, "fingerprint").stdout.strip()
+    assert bind_revision(task, "impl", {"tree": tree}, checkout) == {"tree": tree}
+    file_at(checkout / "new.py")
+    with pytest.raises(BindingError, match="fingerprint"):
+        bind_revision(task, "impl", {"tree": tree}, checkout)

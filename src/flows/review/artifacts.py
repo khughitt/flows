@@ -1,0 +1,163 @@
+"""Bind a revision to exact Git bytes and the project repository that owns them."""
+
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+
+from flows import flow_state
+
+__all__ = ["BindingError", "StaleTree", "bind_live_file", "bind_revision"]
+
+
+class BindingError(ValueError):
+    """The requested artifact cannot be verified at the given revision."""
+
+
+class StaleTree(BindingError):
+    """The current covered tree differs from the reviewed tree."""
+
+
+def _run(cwd, *args, data=None):
+    try:
+        result = subprocess.run(args, cwd=cwd, input=data, capture_output=True, text=False)
+    except OSError as error:
+        raise BindingError(f"{args[0]} in {cwd}: {error}") from error
+    if result.returncode:
+        detail = (result.stderr or result.stdout).decode(errors="replace").strip()
+        raise BindingError(f"{' '.join(map(str, args))} in {cwd}: {detail}")
+    return result.stdout
+
+
+def _tasks(checkout, *args):
+    executable = os.environ.get("FLOW_GATE_TASKS", "tasks")
+    try:
+        return json.loads(_run(checkout, executable, *args, "--json"))
+    except (UnicodeError, json.JSONDecodeError) as error:
+        raise BindingError(f"tasks {args[0]} returned invalid JSON") from error
+
+
+def _project(path, checkout):
+    project = _tasks(checkout, "where", str(path))["project"]
+    if not project or not project["registered"]:
+        raise BindingError(f"{path} is outside a registered project")
+    return project
+
+
+def _records(task_id, checkout):
+    prefix = task_id.rsplit("-", 1)[0]
+    result, = _tasks(checkout, "resolve", prefix)["results"]
+    if result["status"] != "resolved" or not result.get("records"):
+        raise BindingError(f"cannot resolve the records directory for {task_id}")
+    return Path(result["records"])
+
+
+def _git_text(directory, *args):
+    return os.fsdecode(_run(directory, "git", *args).rstrip(b"\n"))
+
+
+def _git_root(directory):
+    return Path(_git_text(directory, "rev-parse", "--show-toplevel")).resolve()
+
+
+def _git_common_dir(directory):
+    return Path(
+        _git_text(directory, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    ).resolve()
+
+
+def _repository(root, project):
+    label = "records" if _git_common_dir(root) == _git_common_dir(project["records"]) else "code"
+    return f"{project['prefix']}:{label}"
+
+
+def _blob(root, data):
+    return _run(root, "git", "hash-object", "--stdin", data=data).decode("ascii").strip()
+
+
+def _live_file(path, checkout):
+    try:
+        path = path.resolve(strict=True)
+    except (OSError, ValueError) as error:
+        raise BindingError(f"cannot read artifact {path}: {error}") from error
+    project = _project(path, checkout)
+    root = _git_root(path.parent)
+    try:
+        if not path.is_file():
+            raise BindingError(f"artifact {path} must be a regular file")
+        data = path.read_bytes()
+    except OSError as error:
+        raise BindingError(f"cannot read artifact {path}: {error}") from error
+    return {"repository": _repository(root, project),
+            "path": path.relative_to(root).as_posix(), "blob": _blob(root, data)}, data
+
+
+def bind_live_file(path: Path, expected_blob: str) -> dict:
+    """Bind the file used by a typed gate, using that file's own repository."""
+    bound, _ = _live_file(path, path.parent)
+    if bound["blob"] != expected_blob:
+        raise BindingError(f"{path} does not match the gate's Git blob {expected_blob}")
+    return bound
+
+
+def _canonical(path):
+    """An absolute path through today's directory aliases (a symlinked home, worktree storage),
+    with its deepest existing directory resolved and the rest kept as written: a pinned file
+    may be gone, and a symlink now at its name must not redirect the historical read."""
+    path = Path(os.path.abspath(path))
+    parent, rest = path.parent, [path.name]
+    while not parent.exists():
+        rest.append(parent.name)
+        parent = parent.parent
+    return parent.resolve().joinpath(*reversed(rest))
+
+
+def _historical_file(directory, path, commit, checkout):
+    project = _project(directory, checkout)
+    root = _git_root(directory)
+    repository = _repository(root, project)
+    normalized = _canonical(path) if path.is_absolute() else Path(os.path.abspath(root / path))
+    if not normalized.is_relative_to(directory.resolve()):
+        raise BindingError(f"{path} is outside {repository} project directory {directory}")
+    relative = normalized.relative_to(root).as_posix()
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise BindingError(f"{repository} at {root}: expected a full commit ID for {relative}")
+    try:
+        if _git_text(root, "cat-file", "-t", commit) != "commit":
+            raise BindingError(f"{commit} is not a commit")
+        data = _run(root, "git", "cat-file", "blob", f"{commit}:{relative}")
+    except BindingError as error:
+        raise BindingError(f"{repository} at {root}, {commit}:{relative}: {error}") from error
+    return {"repository": repository, "path": relative, "blob": _blob(root, data)}, data
+
+
+def bind_revision(task_id: str, kind: str, ref: dict, checkout: Path) -> dict:
+    """Resolve a validated review reference, without changing the submitted ref."""
+    if kind == "impl":
+        try:
+            tree = flow_state.fingerprint(checkout)
+        except flow_state.FlowStateError as error:
+            raise BindingError(str(error)) from error
+        if tree != ref["tree"]:
+            raise StaleTree(f"current flow-state fingerprint {tree} differs from reviewed tree {ref['tree']}")
+        return {"tree": tree}
+    if kind not in ("spec", "plan"):
+        raise BindingError(f"invalid artifact kind {kind!r}")
+
+    path = Path(ref["path"])
+    selection = ref.get("repo", "records")
+    if "commit" in ref or not path.is_absolute():
+        directory = _records(task_id, checkout) if selection == "records" else checkout / selection
+    if "commit" in ref:
+        bound, data = _historical_file(directory, path, ref["commit"], checkout)
+        bound["commit"] = ref["commit"]
+    else:
+        if not path.is_absolute():
+            path = _git_root(directory) / path
+        bound, data = _live_file(path, checkout)
+    digest = sha256(data).hexdigest()
+    if digest != ref["sha256"]:
+        raise BindingError(f"{bound['repository']} {bound['path']} has SHA-256 {digest}, expected {ref['sha256']}")
+    return {**bound, "sha256": digest}

@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "A flow gate question: relay's question kind narrowed to the designed and planned gates (docs/flow-machine.md)",
+  "type": "object",
+  "required": ["schema", "id", "kind", "correlationId", "from", "to", "createdAt", "context", "body"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": 1 },
+    "id": { "$ref": "#/$defs/uuid" },
+    "kind": { "const": "question" },
+    "correlationId": { "$ref": "#/$defs/uuid" },
+    "from": { "type": "object", "required": ["kind", "agentId"], "additionalProperties": false,
+              "properties": { "kind": { "const": "agent" }, "agentId": { "type": "string", "minLength": 1 } } },
+    "to": { "type": "object", "required": ["kind"], "additionalProperties": false, "properties": { "kind": { "const": "user" } } },
+    "createdAt": { "type": "integer", "minimum": 0 },
+    "context": { "type": "object", "required": ["project", "taskId", "cwd"], "additionalProperties": false,
+                 "properties": { "project": { "type": ["string", "null"] }, "taskId": { "type": "string", "pattern": "^[a-z][a-z0-9]*-[0-9a-f]{6}$" }, "cwd": { "type": ["string", "null"] } } },
+    "body": { "type": "object",
+      "required": ["class", "expiresAt", "native", "artifact", "supersedes", "items"], "additionalProperties": false,
+      "properties": {
+        "class": { "const": "artifact-review" },
+        "expiresAt": { "type": "integer", "minimum": 0 },
+        "native": { "type": "null" },
+        "artifact": { "type": "object", "required": ["ref", "revision"], "additionalProperties": false,
+                      "properties": { "ref": { "type": "string", "minLength": 1, "pattern": "^\\S+$" }, "revision": { "type": "string", "pattern": "^[0-9a-f]{40}$" } } },
+        "supersedes": { "type": "null" },
+        "items": { "type": "array", "minItems": 2, "maxItems": 2, "prefixItems": [
+          { "type": "object", "required": ["id", "header", "prompt", "type", "options", "recommended", "allowOther", "maxLength"], "additionalProperties": false,
+            "properties": {
+              "id": { "const": "decision" }, "header": { "enum": ["designed", "planned"] },
+              "prompt": { "type": "string", "minLength": 1, "maxLength": 1000 }, "type": { "const": "single" },
+              "options": { "type": "array", "minItems": 2, "maxItems": 2, "prefixItems": [
+                { "type": "object", "required": ["id", "label", "description"], "additionalProperties": false, "properties": { "id": { "const": "accept" }, "label": { "type": "string" }, "description": { "type": "string" } } },
+                { "type": "object", "required": ["id", "label", "description"], "additionalProperties": false, "properties": { "id": { "const": "request-changes" }, "label": { "type": "string" }, "description": { "type": "string" } } } ] },
+              "recommended": { "type": "null" }, "allowOther": { "const": false }, "maxLength": { "type": "null" } } },
+          { "type": "object", "required": ["id", "header", "prompt", "type", "options", "recommended", "allowOther", "maxLength"], "additionalProperties": false,
+            "properties": {
+              "id": { "const": "reason" }, "header": { "const": "reason" },
+              "prompt": { "type": "string", "minLength": 1, "maxLength": 1000 }, "type": { "const": "text" },
+              "options": { "type": "array", "maxItems": 0 }, "recommended": { "type": "null" },
+              "allowOther": { "const": false }, "maxLength": { "const": 500 } } } ] }
+      } }
+  },
+  "$defs": { "uuid": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" } }
+}

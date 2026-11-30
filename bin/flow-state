@@ -1,0 +1,783 @@
+#!/usr/bin/env python3
+"""Derive a task's flow state from its record and the covered tree.
+
+flow-state <id> [--json] [--no-git]    state of one task
+flow-state fingerprint [--index|--head] covered-tree hash of the current repo
+flow-state check "<note>"              judge a gate or outcome note before writing it
+
+Exit codes: 0 consistent (check: a well-formed gate or outcome note), 1 error
+(check: a deferred finding's owner could not be read), 2 usage, 3 the gate
+record is broken (<id>: the task is inconsistent, its full result still printed;
+check: the note is malformed, a verified gate lacks its tree or verdict, a
+deferred finding names no open owner, or an outcome note does not match its
+shape), 4 check: the note is neither a gate nor an outcome note.
+
+The machine is docs/flow-machine.md; the gate
+grammar is flow/gate-notes.md, with its corpus beside it.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+STATES = ("captured", "scoped", "designed", "planned", "implementing", "verified", "closed", "outside")
+GATE_STATES = ("scoped", "designed", "planned", "implementing", "verified")
+EXCLUDED = ("tasks", "docs/specs", "docs/plans")
+
+GATE_RE = re.compile(r"^gate:\s*([A-Za-z]+)\s*(.*)$", re.S)
+TREE_RE = re.compile(r"(?<![A-Za-z0-9])tree:([0-9a-f]{40})")
+TREE_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9])tree:([0-9A-Za-z]*)")
+FINDING_RE = re.compile(r"^(important|minor)\s+(addressed|deferred)(?:\s+(.*))?$", re.S)
+LABEL_RE = re.compile(r"^(human|none|[a-z][a-z0-9-]*|[A-Za-z0-9._-]+/[A-Za-z0-9._\[\]-]+)$")
+SESSION_RE = re.compile(r"^[a-z][a-z0-9-]*:\S+$")
+TASK_ID_RE = re.compile(r"^[a-z][a-z0-9]*-[0-9a-f]{6}$")
+OPEN_STATUSES = ("idea", "todo", "blocked", "doing", "shelved")
+NOT_FOUND_KINDS = ("task_not_found", "unresolvable_id")
+VERDICT_FIELDS = ("checks", "review", "reviewer")
+TODO_LIKE = ("todo", "blocked")
+SURFACES = ("phone", "desktop", "cli", "terminal")
+ROUND_KIND = {"designed": "spec", "planned": "plan"}
+BINDING_FIELDS = ("revision", "message", "surface", "round")
+UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+UUID_RE = re.compile(f"^{UUID}$")
+ROUND_RE = re.compile(r"^(spec|plan) ([1-9]\d*)$")
+SURFACE = r"(phone|desktop|cli|terminal)"
+LABEL = r"(human|none|[a-z][a-z0-9-]*|[A-Za-z0-9._-]+/[A-Za-z0-9._\[\]-]+)"   # LABEL_RE's alternatives: one grammar for every gate reviewer label
+# A review round's label also takes relay's stamp grammar, observed effort included:
+# <harness>/<model>[@<effort>], the model printable without a space or "@" (relay docs/adapters.md).
+REVIEW_LABEL = r"(human|none|[a-z][a-z0-9-]*|[A-Za-z0-9._-]+/[A-Za-z0-9._\[\]-]+|[a-z][a-z0-9-]*/[!-?A-~]+(@[a-z0-9-]+)?)"
+# (shape, head, pattern): a text beginning with a head is judged by its pattern (flow/gate-notes.md).
+OUTCOME_SHAPES = (
+    ("review", "review: ", re.compile(
+        r"review: (spec|plan|impl) round [1-9]\d* — verdict: (revise|accept); "
+        r"findings: (none|\S+ \d+(, \S+ \d+)*); reviewer: " + REVIEW_LABEL)),
+    ("concerns", "concerns: ", re.compile(r"concerns: [a-z][a-z0-9]*-[0-9a-f]+ (defect|change|extension) — \S.*", re.S)),
+    ("gate comment", "gate comment (", re.compile(rf"gate comment \(message: {UUID}, surface: {SURFACE}\): \S.*", re.S)),
+    ("changes requested", "changes requested (", re.compile(
+        rf"changes requested \(message: {UUID}, surface: {SURFACE}, round: (spec|plan) [1-9]\d*\): \S.*", re.S)),
+    ("declined", "declined (", re.compile(rf"declined \(message: {UUID}, surface: {SURFACE}\)")),
+    ("stale answer", "stale answer (", re.compile(
+        rf"stale answer \(message: {UUID}, surface: {SURFACE}\): answered revision [0-9a-f]{{40}}, artifact now [0-9a-f]{{40}}")),
+)
+
+
+def outcome_note(text: str) -> tuple[str, bool] | None:
+    """(shape, well-formed) for a text that begins with an outcome head; None otherwise."""
+    t = text.strip()
+    for shape, head, pattern in OUTCOME_SHAPES:
+        if t.startswith(head):
+            return shape, bool(pattern.fullmatch(t))
+    return None
+
+
+@dataclass(frozen=True)
+class Finding:
+    severity: str
+    disposition: str
+    text: str
+
+
+@dataclass(frozen=True)
+class Verdict:
+    checks: str
+    findings: tuple
+    reviewer: str
+    session: str | None
+
+
+@dataclass(frozen=True)
+class Binding:
+    """The typed detail of a designed or planned gate (flow/gate-notes.md): what was decided on,
+    which message decided it, from where, and the review round the note reserved."""
+    reference: str
+    revision: str
+    message: str
+    surface: str
+    round_kind: str
+    round: int
+
+
+@dataclass(frozen=True)
+class ParsedNote:
+    kind: str
+    state: str | None = None
+    detail: str = ""
+    tree: str | None = None
+    verdict: Verdict | None = None
+    why: str | None = None
+    binding: Binding | None = None
+
+
+@dataclass(frozen=True)
+class Gate:
+    state: str
+    detail: str
+    at: str
+    index: int = -1
+    verdict: Verdict | None = None
+    binding: Binding | None = None
+
+
+@dataclass(frozen=True)
+class Derivation:
+    state: str
+    inconsistent: str | None = None
+    note: str | None = None
+    verified_tree: str | None = None
+    verdict: str | None = None
+    malformed: tuple = ()
+
+
+class Malformed(Exception):
+    pass
+
+
+def _parse_findings(value: str) -> tuple:
+    value = value.strip()
+    if value == "none":
+        return ()
+    out = []
+    for part in value.split(","):
+        part = part.strip()
+        m = FINDING_RE.match(part)
+        if not m:
+            raise Malformed(f"finding without severity and disposition: {part or '<none>'}")
+        severity, disposition, text = m.group(1), m.group(2), (m.group(3) or "").strip()
+        if not text:
+            raise Malformed("empty finding text")
+        if severity == "important" and disposition == "deferred":
+            raise Malformed("important finding deferred")
+        out.append(Finding(severity, disposition, text))
+    return tuple(out)
+
+
+def _parse_fields(body: str, names: tuple) -> dict[str, str]:
+    """`name: value` fields separated by `;`, every name in `names` exactly once."""
+    fields: dict[str, str] = {}
+    for part in body.split(";"):
+        name, sep, value = part.strip().partition(":")
+        name = name.strip()
+        if not sep or name not in names:
+            raise Malformed(f"unknown field {name or part.strip() or '<none>'}")
+        if name in fields:
+            raise Malformed(f"duplicate field {name}")
+        fields[name] = value.strip()
+    for name in names:
+        if not fields.get(name):
+            raise Malformed(f"missing field {name}")
+    return fields
+
+
+def _parse_verdict(detail: str) -> Verdict:
+    body = TREE_TOKEN_RE.sub("", detail, count=1).strip().lstrip("—-").strip()
+    fields = _parse_fields(body, VERDICT_FIELDS)
+    words = fields["reviewer"].split()
+    session = None
+    if len(words) == 2 and words[1].startswith("session:"):
+        session = words[1][len("session:"):]
+        if not SESSION_RE.match(session):
+            raise Malformed("session id")
+    elif len(words) != 1:
+        raise Malformed("reviewer field")
+    if not LABEL_RE.match(words[0]):
+        raise Malformed("reviewer field")
+    return Verdict(fields["checks"], _parse_findings(fields["review"]), words[0], session)
+
+
+def _parse_binding(state: str, detail: str) -> Binding:
+    """The first whitespace-delimited token is the artifact reference; the rest, after an
+    optional dash, is the field list (flow/gate-notes.md). A first token that is dashes or a field
+    is no reference."""
+    parts = detail.split(None, 1)
+    reference = parts[0] if parts else ""
+    if not reference or re.fullmatch(r"[—-]+", reference) or ":" in reference:
+        raise Malformed("missing artifact reference")
+    body = (parts[1] if len(parts) > 1 else "").strip().lstrip("—-").strip()
+    f = _parse_fields(body, BINDING_FIELDS)
+    if not re.fullmatch(r"[0-9a-f]{40}", f["revision"]):
+        raise Malformed("revision not 40 hex")
+    if not UUID_RE.match(f["message"]):
+        raise Malformed("message not a uuid")
+    if f["surface"] not in SURFACES:
+        raise Malformed("surface unknown")
+    m = ROUND_RE.match(f["round"])
+    if not m:
+        raise Malformed("round not <kind> <n>")
+    if m.group(1) != ROUND_KIND[state]:
+        raise Malformed("round kind does not match the state")
+    return Binding(reference, f["revision"], f["message"], f["surface"], m.group(1), int(m.group(2)))
+
+
+def parse_note(text: str) -> ParsedNote:
+    t = text.strip()
+    if not t.startswith("gate:"):
+        return ParsedNote("not-a-gate")
+    m = GATE_RE.match(t)
+    state = m.group(1) if m else ""
+    if state not in GATE_STATES:
+        return ParsedNote("malformed", None, why=f"unknown state {state or '<none>'}")
+    detail = m.group(2).strip()
+    tree = None
+    token = TREE_TOKEN_RE.search(detail)
+    if token:
+        if not re.fullmatch(r"[0-9a-f]{40}", token.group(1)):
+            return ParsedNote("malformed", state, detail, why="tree hash not 40 hex")
+        tree = token.group(1)
+    verdict = None
+    if state == "verified" and "review:" in detail:
+        try:
+            verdict = _parse_verdict(detail)
+        except Malformed as e:
+            return ParsedNote("malformed", state, detail, tree, why=str(e))
+    binding = None
+    if state in ROUND_KIND and "revision:" in detail:
+        try:
+            binding = _parse_binding(state, detail)
+        except Malformed as e:
+            return ParsedNote("malformed", state, detail, tree, why=str(e))
+    return ParsedNote("gate", state, detail, tree, verdict, binding=binding)
+
+
+class OwnerLookupError(Exception):
+    """A deferred finding's owner could not be read: an operational error, never a pass."""
+
+
+def deferred_owner(f: Finding) -> tuple[str | None, str]:
+    """(owner id, remaining text) of a deferred finding: the owner is its first token when that
+    token is a full task id (flow/gate-notes.md); otherwise (None, the whole text)."""
+    parts = f.text.split(None, 1)
+    if parts and TASK_ID_RE.fullmatch(parts[0]):
+        return parts[0], parts[1].strip() if len(parts) > 1 else ""
+    return None, f.text
+
+
+def _tasks_json(args: list[str], what: str) -> tuple[dict | None, str | None]:
+    """(answer, None) from a `tasks` read through FLOW_STATE_TASKS, or (None, detail) when it
+    answers task_not_found or unresolvable_id; any other failure raises OwnerLookupError naming
+    `what`."""
+    exe = os.environ.get("FLOW_STATE_TASKS", "tasks")
+    try:
+        r = subprocess.run([exe, *args], text=True, capture_output=True)
+    except OSError as e:
+        raise OwnerLookupError(f"{what} could not run ({exe}): {e}")
+    raw = r.stdout.strip() or r.stderr.strip()
+    try:
+        answer = json.loads(raw)
+    except ValueError:
+        answer = None
+    if r.returncode != 0:
+        error = answer.get("error") if isinstance(answer, dict) else None
+        if isinstance(error, dict) and error.get("kind") in NOT_FOUND_KINDS:
+            return None, str(error.get("detail") or error["kind"])
+        raise OwnerLookupError(f"{what} failed: {raw[:200]}")
+    if not isinstance(answer, dict):
+        raise OwnerLookupError(f"{what} gave an unreadable answer: {raw[:200]}")
+    return answer, None
+
+
+def _status_of(answer: dict, what: str) -> str:
+    try:
+        status = answer["task"]["status"]
+        if not isinstance(status, str):
+            raise TypeError(f"status is {status!r}")
+    except (KeyError, TypeError) as e:
+        raise OwnerLookupError(f"{what} gave an unreadable answer ({e}): {json.dumps(answer)[:200]}")
+    return status
+
+
+def task_status(task_id: str) -> tuple[str | None, str]:
+    """(status, detail) of the owner, read with `tasks show` in the current checkout and in the
+    registered checkout `tasks root` names: an in-tree project's task worktree holds its own
+    copy of the records, which lacks a task filed on the main checkout after the branch was cut
+    and can hold an old open copy of one closed there since. The status is the first copy's
+    that is not open, else the first copy's. Status None when no copy is found (task_not_found
+    or unresolvable_id, which also covers a project absent on this host), with `tasks`' own
+    detail so the refusal names the cause."""
+    here_what = f"tasks show {task_id}"
+    here, missing = _tasks_json(["show", "--json", task_id], here_what)
+    copies = [] if here is None else [_status_of(here, here_what)]
+    located, _ = _tasks_json(["root", task_id], f"tasks root {task_id}")
+    if located is not None:
+        root = located.get("root")
+        if not isinstance(root, str) or not root:
+            raise OwnerLookupError(f"tasks root {task_id} gave an unreadable answer: {json.dumps(located)[:200]}")
+        there_what = f"tasks show {task_id} (in {root})"
+        there, _ = _tasks_json(["-C", root, "show", "--json", task_id], there_what)
+        if there is not None:
+            copies.append(_status_of(there, there_what))
+        elif not copies:
+            missing = f"{missing}, and no task in its registered checkout {root}"
+    if not copies:
+        return None, missing
+    return next((s for s in copies if s not in OPEN_STATUSES), copies[0]), ""
+
+
+def check_owners(verdict: Verdict) -> tuple[int, str] | None:
+    """A refusal for a deferred finding without an open owner, or None. Every finding's shape
+    is judged before any task is read; each owner is read once, in order."""
+    owners: list[str] = []
+    for f in verdict.findings:
+        if f.disposition != "deferred":
+            continue
+        owner, rest = deferred_owner(f)
+        if owner is None:
+            return 3, "malformed: deferred finding without owner"
+        if not rest:
+            return 3, "malformed: empty finding text"
+        owners.append(owner)
+    for owner in dict.fromkeys(owners):
+        status, detail = task_status(owner)
+        if status is None:
+            return 3, f"malformed: deferred finding owner not open: {owner} not found ({detail})"
+        if status not in OPEN_STATUSES:
+            return 3, f"malformed: deferred finding owner not open: {owner} {status}"
+    return None
+
+
+def check_note(text: str) -> tuple[int, str]:
+    """Judge a note about to be written: (exit code, line). Stricter than the derivation,
+    which still accepts a verified gate without a tree or a verdict, and a deferred finding
+    without an owner, in old records. A deferred finding's owner is read through
+    FLOW_STATE_TASKS; a failed read raises OwnerLookupError."""
+    p = parse_note(text)
+    if p.kind == "not-a-gate":
+        o = outcome_note(text)
+        if o is None:
+            return 4, "not a gate"
+        shape, ok = o
+        return (0, f"outcome {shape}") if ok else (3, f"malformed: outcome {shape}: does not match its shape")
+    if p.kind == "malformed":
+        return 3, f"malformed: {p.why}"
+    if p.state == "verified":
+        lacks = ([] if p.tree else ["verified gate without tree:<hash>"]) + (
+            [] if p.verdict else ["verified gate without a verdict (checks:, review:, reviewer:)"])
+        if lacks:
+            return 3, "malformed: " + "; ".join(lacks)
+        refusal = check_owners(p.verdict)
+        if refusal:
+            return refusal
+    return 0, f"gate {p.state}"
+
+
+# --- gate parsing -----------------------------------------------------------
+
+def gates(record: dict) -> list[Gate]:
+    out = []
+    for i, n in enumerate(record.get("notes") or []):
+        p = parse_note(n["text"])
+        if p.kind == "gate":
+            out.append(Gate(p.state, p.detail, n["at"], i, p.verdict, p.binding))
+    return out
+
+
+def malformed(record: dict) -> list[tuple[int, str | None, str]]:
+    out = []
+    for i, n in enumerate(record.get("notes") or []):
+        p = parse_note(n["text"])
+        if p.kind == "malformed":
+            out.append((i, p.state, p.why))
+    return out
+
+
+def retro_after(record: dict, gate: Gate) -> bool:
+    """A retro: note positioned after the gate's note (by index, never by clock or text)."""
+    notes = record.get("notes") or []
+    return any(n["text"].strip().startswith("retro:") for n in notes[gate.index + 1:])
+
+
+def verified_tree_of(gate: Gate) -> str | None:
+    m = TREE_RE.search(gate.detail)
+    return m.group(1) if m else None
+
+
+BACK_EDGE_RE = re.compile(r"^[—-]+\s*(invalidated|reopened):")
+
+
+def is_back_edge(gate: Gate) -> bool:
+    """A recorded back edge: the marker leads the detail and matches the state (docs/flow-machine.md state derivation)."""
+    m = BACK_EDGE_RE.match(gate.detail)
+    return bool(m) and (gate.state, m.group(1)) in (("scoped", "invalidated"), ("implementing", "reopened"))
+
+
+def reduce_history(record: dict) -> tuple[list[Gate], list[dict]]:
+    """Fold the notes in order (docs/flow-machine.md state derivation): a well-formed gate appends and supersedes every
+    earlier malformed note; a malformed note naming a known state cancels the tail gates
+    naming that state, stopping at a back edge; an unknown state cancels nothing."""
+    eff: list[Gate] = []
+    bad: list[dict] = []
+    for i, n in enumerate(record.get("notes") or []):
+        p = parse_note(n["text"])
+        if p.kind == "gate":
+            eff.append(Gate(p.state, p.detail, n["at"], i, p.verdict, p.binding))
+            for b in bad:
+                b["superseded"] = True
+        elif p.kind == "malformed":
+            if p.state is not None:
+                while eff and eff[-1].state == p.state and not is_back_edge(eff[-1]):
+                    eff.pop()
+            bad.append({"note": i, "state": p.state, "why": p.why, "superseded": False})
+    return eff, bad
+
+
+def _with_malformed(d: Derivation, bad: list[dict]) -> Derivation:
+    if not bad:
+        return d
+    problems = [f"malformed gate at note {b['note']}: {b['why']}" for b in bad if not b["superseded"]]
+    joined = "; ".join(([d.inconsistent] if d.inconsistent else []) + problems) or None
+    return Derivation(d.state, joined, d.note, d.verified_tree, d.verdict, tuple(bad))
+
+
+def _no_effective_gate(record: dict, d: Derivation) -> Derivation:
+    """Only malformed gate notes: not `outside` (the flow touched it); captured, or closed when done."""
+    if d.state != "outside" or d.note is not None:
+        return d
+    return Derivation("closed" if record["status"] == "done" else "captured", "no well-formed gate")
+
+
+def _verdict_summary(gate: Gate) -> str:
+    v = gate.verdict
+    if v is None:
+        return "no verdict"
+    ia = sum(1 for f in v.findings if f.severity == "important" and f.disposition == "addressed")
+    ma = sum(1 for f in v.findings if f.severity == "minor" and f.disposition == "addressed")
+    md = sum(1 for f in v.findings if f.severity == "minor" and f.disposition == "deferred")
+    return f"findings: {ia}/{ma}/{md}, {v.reviewer}"
+
+
+def _binding_note(gate: Gate) -> str | None:
+    b = gate.binding
+    return f"message:{b.message}, {b.surface}" if b else None
+
+
+def _with_verdict(d: Derivation, last: Gate) -> Derivation:
+    if d.state != "verified" or last.state != "verified":
+        return d
+    return Derivation(d.state, d.inconsistent, d.note, d.verified_tree, _verdict_summary(last), d.malformed)
+
+
+# --- leaf derivation --------------------------------------------------------
+
+def _closed(record: dict, last: Gate) -> Derivation:
+    if last.state != "verified":
+        return Derivation("closed", f"done with last gate {last.state}")
+    tree = verified_tree_of(last)
+    if tree is None:
+        return Derivation("closed", "verified gate without tree:<hash>")
+    if not retro_after(record, last):
+        return Derivation("closed", "done without a retro: note after the verified gate", verified_tree=tree)
+    return Derivation("closed", verified_tree=tree)
+
+
+def _derive_leaf(record: dict, gs: list[Gate]) -> Derivation:
+    status = record["status"]
+    if status in ("dropped", "shelved"):
+        return Derivation("outside", note=status)
+    if not gs:
+        return Derivation("captured" if status == "idea" else "outside")
+    last = gs[-1]
+    if status == "idea":
+        return Derivation(last.state, "status idea with gate notes")
+    if status == "done":
+        return _closed(record, last)
+    claimed = status in TODO_LIKE or status == "doing"
+    if last.state == "scoped":
+        if not record.get("process"):
+            return Derivation("scoped", "process unset")
+        return Derivation("scoped") if claimed else Derivation("scoped", f"status {status}")
+    if last.state == "designed":
+        if not record.get("spec"):
+            return Derivation("designed", "no spec link")
+        note = _binding_note(last)
+        return Derivation("designed", note=note) if claimed else Derivation("designed", f"status {status}", note)
+    if last.state == "planned":
+        return Derivation("planned", "planned gate without step children")
+    if last.state == "implementing":
+        return Derivation("implementing") if status == "doing" else Derivation("implementing", f"status {status}")
+    tree = verified_tree_of(last)
+    if tree is None:
+        return Derivation("verified", "verified gate without tree:<hash>")
+    return Derivation("verified", verified_tree=tree) if status == "doing" else Derivation("verified", f"status {status}", verified_tree=tree)
+
+
+# --- parent derivation ------------------------------------------------------
+
+def _child_left_scoped(child: dict) -> bool:
+    """Over the child's effective history (docs/flow-machine.md state derivation), so a cancelled gate does not count."""
+    return any(g.state != "scoped" for g in reduce_history(child)[0])
+
+
+def _child_closure_problems(children: list[dict]) -> list[str]:
+    problems = []
+    for c in children:
+        cd = derive_leaf(c)
+        if cd.state == "outside" and cd.note == "dropped":
+            continue
+        if cd.state == "outside" and cd.note == "shelved":
+            problems.append(f"child {c['id']} is shelved")
+        elif cd.state != "closed":
+            problems.append(f"child {c['id']} is {cd.state}")
+        elif cd.inconsistent:
+            problems.append(f"child {c['id']} closed (inconsistent: {cd.inconsistent})")
+    return problems
+
+
+def _derive_parent(record: dict, children: list[dict], gs: list[Gate]) -> Derivation:
+    status = record["status"]
+    if status in ("dropped", "shelved"):
+        return Derivation("outside", note=status)
+    if not gs:
+        return Derivation("captured" if status == "idea" else "outside")
+    last = gs[-1]
+    if last.state in ("scoped", "designed"):
+        return _derive_leaf(record, gs)
+    claimed = status in TODO_LIKE or status == "doing"
+    ungated = [c["id"] for c in children if not reduce_history(c)[0]]
+    if last.state == "planned":
+        state = "implementing" if any(_child_left_scoped(c) for c in children) else "planned"
+        if not record.get("plan"):
+            return Derivation(state, "no plan link")
+        if ungated:
+            return Derivation(state, f"child {', '.join(ungated)} has no gate notes")
+        if status == "done":
+            return Derivation("closed", "done with last gate planned")
+        note = _binding_note(last) if state == "planned" else None
+        return Derivation(state, note=note) if claimed else Derivation(state, f"status {status}", note)
+    if last.state == "implementing":
+        if not is_back_edge(last):
+            return Derivation("implementing", "parent implementing gate is not a reopen")
+        if status == "done":
+            return Derivation("closed", "done with last gate implementing")
+        return Derivation("implementing") if claimed else Derivation("implementing", f"status {status}")
+    # verified
+    tree = verified_tree_of(last)
+    if tree is None:
+        return Derivation("verified", "verified gate without tree:<hash>")
+    problems = _child_closure_problems(children)
+    if problems:
+        state = "closed" if status == "done" else "verified"
+        return Derivation(state, "; ".join(problems), verified_tree=tree)
+    if status == "done":
+        return _closed(record, last)
+    return Derivation("verified", verified_tree=tree) if claimed else Derivation("verified", f"status {status}", verified_tree=tree)
+
+
+def derive_leaf(record: dict) -> Derivation:
+    gs, bad = reduce_history(record)
+    d = _derive_leaf(record, gs)
+    d = _with_verdict(d, gs[-1]) if gs else (_no_effective_gate(record, d) if bad else d)
+    return _with_malformed(d, bad)
+
+
+def derive_parent(record: dict, children: list[dict]) -> Derivation:
+    gs, bad = reduce_history(record)
+    d = _derive_parent(record, children, gs)
+    d = _with_verdict(d, gs[-1]) if gs else (_no_effective_gate(record, d) if bad else d)
+    return _with_malformed(d, bad)
+
+
+def derive(show: dict, child_records: list[dict]) -> Derivation:
+    if show.get("children"):
+        return derive_parent(show["task"], child_records)
+    return derive_leaf(show["task"])
+
+
+# --- covered tree -----------------------------------------------------------
+
+class DirtySubmodule(Exception):
+    def __init__(self, paths: list[str]):
+        super().__init__("dirty submodule: " + ", ".join(paths))
+        self.paths = paths
+
+
+def git(repo: Path, *args: str, env: dict | None = None) -> str:
+    return subprocess.run(["git", *args], cwd=repo, check=True, text=True,
+                          capture_output=True, env=env).stdout.strip()
+
+
+def dirty_submodules(repo: Path) -> list[str]:
+    out = git(repo, "status", "--porcelain=2", "--ignore-submodules=none")
+    dirty = []
+    for line in out.splitlines():
+        parts = line.split(" ")
+        if parts[0] not in ("1", "2"):
+            continue
+        sub = parts[2]  # "N..." for a file, "S<c><m><u>" for a submodule
+        if sub.startswith("S") and ("M" in sub[2:] or "U" in sub[2:]):
+            dirty.append(parts[-1] if parts[0] == "1" else parts[-1].split("\t")[0])
+    return dirty
+
+
+class WhereError(Exception):
+    pass
+
+
+def excluded(repo: Path) -> tuple[str, ...]:
+    """The bookkeeping paths the fingerprint leaves out: the task records and working
+    documents an in-tree project keeps beside its code. A detached or linked project keeps
+    them elsewhere, so whatever lives at those paths in its code tree is the repository's
+    own content and is covered. `tasks where` names the project's kind; a path under no
+    project keeps the exclusions, and its failure stops the fingerprint."""
+    exe = os.environ.get("FLOW_STATE_TASKS", "tasks")
+    try:
+        r = subprocess.run([exe, "where", str(repo), "--json"], text=True, capture_output=True)
+    except OSError as e:
+        raise WhereError(f"tasks where could not run ({exe}): {e}")
+    if r.returncode != 0:
+        raise WhereError(f"tasks where {repo} failed: {r.stderr.strip() or r.stdout.strip()}")
+    try:
+        project = json.loads(r.stdout)["project"]
+        kind = None if project is None else project["kind"]
+        if kind not in (None, "in-tree", "detached", "linked"):
+            raise TypeError(f"kind is {kind!r}, not in-tree, detached or linked")
+    except (ValueError, KeyError, TypeError) as e:
+        raise WhereError(f"tasks where {repo} gave an unreadable answer ({e}): {r.stdout.strip()[:200]}")
+    return EXCLUDED if kind in (None, "in-tree") else ()
+
+
+def fingerprint(repo: Path, mode: str = "worktree") -> str:
+    if mode not in ("worktree", "index", "head"):
+        raise ValueError(mode)
+    if mode != "head":
+        dirty = dirty_submodules(repo)
+        if dirty:
+            raise DirtySubmodule(dirty)
+    git_dir = Path(git(repo, "rev-parse", "--git-dir"))
+    if not git_dir.is_absolute():
+        git_dir = repo / git_dir
+    with tempfile.TemporaryDirectory() as tmp:
+        index = Path(tmp) / "index"
+        env = {**os.environ, "GIT_INDEX_FILE": str(index)}
+        if mode == "head":
+            git(repo, "read-tree", "HEAD", env=env)
+        else:
+            shutil.copy(git_dir / "index", index)
+            if mode == "worktree":
+                git(repo, "add", "-A", env=env)
+        paths = excluded(repo)
+        if paths:
+            git(repo, "rm", "-r", "-q", "-f", "--cached", "--ignore-unmatch", "--", *paths, env=env)
+        return git(repo, "write-tree", env=env)
+
+
+def apply_worktree(d: Derivation, covered: str | None) -> Derivation:
+    if d.state != "verified" or covered is None or d.verified_tree == covered:
+        return d
+    return Derivation("implementing", d.inconsistent,
+                      f"verified at tree:{d.verified_tree}, covered content changed", d.verified_tree,
+                      None, d.malformed)
+
+
+# --- CLI --------------------------------------------------------------------
+
+def tasks_show(task_id: str) -> dict:
+    exe = os.environ.get("FLOW_STATE_TASKS", "tasks")
+    r = subprocess.run([exe, "show", "--json", task_id], text=True, capture_output=True)
+    if r.returncode != 0:
+        detail = r.stdout.strip() or r.stderr.strip()
+        raise SystemExit(f"flow-state: tasks show {task_id} failed: {detail}")
+    return json.loads(r.stdout)
+
+
+def repo_root(cwd: Path) -> Path | None:
+    r = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd, text=True, capture_output=True)
+    return Path(r.stdout.strip()) if r.returncode == 0 else None
+
+
+def state_of(task_id: str, use_git: bool, *, write_inputs: bool = False) -> dict:
+    show = tasks_show(task_id)
+    child_shows = {c["id"]: tasks_show(c["id"]) for c in show.get("children") or []}
+    children = [child["task"] for child in child_shows.values()]
+    d = derive(show, children)
+    covered = None
+    root = repo_root(Path.cwd()) if use_git else None
+    if root is not None and d.state == "verified":
+        try:
+            covered = fingerprint(root)
+        except (DirtySubmodule, WhereError) as e:
+            raise SystemExit(f"flow-state: {e}")
+        d = apply_worktree(d, covered)
+    result = {
+        "id": task_id, "state": d.state, "inconsistent": d.inconsistent,
+        "note": d.note, "verified_tree": d.verified_tree, "covered_tree": covered,
+        "verdict": d.verdict, "malformed": list(d.malformed),
+    }
+    if write_inputs:
+        if show["task"]["id"] != task_id or any(child["task"]["id"] != id for id, child in child_shows.items()):
+            raise SystemExit("flow-state: write inputs must use canonical task ids")
+        result["write_inputs"] = {
+            "task_revision": show.get("task_revision"),
+            "child_revisions": {id: child.get("task_revision") for id, child in child_shows.items()},
+            "child_closure_problems": _child_closure_problems(children),
+        }
+    return result
+
+
+def render(result: dict) -> str:
+    extras = [x for x in (
+        result["note"],
+        result.get("verdict"),
+        f"inconsistent: {result['inconsistent']}" if result["inconsistent"] else None,
+    ) if x]
+    return result["state"] + (f" ({'; '.join(extras)})" if extras else "")
+
+
+def main(argv: list[str]) -> int:
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    if argv[0] == "fingerprint":
+        rest = argv[1:]
+        if not rest:
+            mode = "worktree"
+        elif len(rest) == 1 and rest[0] in ("--index", "--head"):
+            mode = "index" if rest[0] == "--index" else "head"
+        else:
+            print("flow-state: usage: flow-state fingerprint [--index|--head]", file=sys.stderr)
+            return 2
+        root = repo_root(Path.cwd())
+        if root is None:
+            print("flow-state: not inside a git repository", file=sys.stderr)
+            return 1
+        try:
+            print(fingerprint(root, mode))
+        except (DirtySubmodule, WhereError) as e:
+            print(f"flow-state: {e}", file=sys.stderr)
+            return 1
+        return 0
+    if argv[0] == "check":
+        if len(argv) != 2:
+            print('flow-state: usage: flow-state check "<note>"', file=sys.stderr)
+            return 2
+        try:
+            code, line = check_note(argv[1])
+        except OwnerLookupError as e:
+            print(f"flow-state: {e}", file=sys.stderr)
+            return 1
+        print(line)
+        return code
+    ids = [a for a in argv if not a.startswith("--")]
+    if not ids:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    task_id = ids[0]
+    as_json = "--json" in argv
+    use_git = "--no-git" not in argv
+    try:
+        result = state_of(task_id, use_git, write_inputs="--write-inputs" in argv)
+    except SystemExit as e:
+        print(e, file=sys.stderr)
+        return 1
+    print(json.dumps(result) if as_json else render(result))
+    return 3 if result["inconsistent"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

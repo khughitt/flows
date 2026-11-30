@@ -1,0 +1,20 @@
+name = "flows"
+aliases = []
+purpose = "Agent flows: task states, gates, evidence, and the tools that judge them"
+abstract = """
+Task states, transition gates and durable evidence for agent work. The flow skill
+supplies the operating procedure; the tools derive state, exchange typed gate
+messages and evaluate workflow outcomes from cohorts and randomized trials.
+"""
+authority = [
+  "docs/flow-machine.md",
+  "flow/gate-notes.md",
+  "docs/outcomes.md",
+  "docs/trials.md",
+  "evals/trial-identity.md",
+]
+subsystems = []
+
+[documents]
+standard = 1
+references = ["flow/gate-notes.md", "evals/trial-identity.md", "docs/runbooks/typed-gate-live.md"]

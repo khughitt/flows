@@ -1,0 +1,297 @@
+{
+  "schema": 1,
+  "id": "atom:ae16c4e29b584134da7f6432c9ebfb06",
+  "step_id": "closed",
+  "title": "Step-tagged retro, covered-tree closing sequence, and worktree release",
+  "state": "active",
+  "purpose": {
+    "text": "Record a step-tagged strategy retro, verify index and HEAD fingerprints match the verified tree <f>, close the task record, and release retained worktree state cleanly.",
+    "basis": "observed",
+    "sources": [
+      "src:flow-machine-2026-09-15",
+      "src:typed-gates-2026-10-15",
+      "src:multi-round-verdict-2026-11-05",
+      "src:native-dev-flow-2026-11-06"
+    ]
+  },
+  "impact": {
+    "tier": "high",
+    "categories": [
+      "task-closure",
+      "branch-integration"
+    ],
+    "reason": "Enforces covered-tree equivalence across the closing commit and preserves rulings and deferred minors in the permanent record."
+  },
+  "relations": [],
+  "revisions": [
+    {
+      "prose_sha256": "cdb12c2afd70e42d603726cf49fe0900af95cb799fec6f7696de503bfc31ee00",
+      "contract_sha256": "bde6b782b530c13ab55e3d1b832ab4a296a7acfa8d7062c2cca81ba61001ed31",
+      "prose_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "skills/flow/SKILL.prospective.md",
+        "revision": null,
+        "reference": "step:closed marker block"
+      },
+      "contract_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "flow/graph.json",
+        "revision": null,
+        "reference": "steps[id=closed] and outgoing edges"
+      }
+    },
+    {
+      "prose_sha256": "d270850dc8da944f0245d51ba281d9f994e16853142458a12918064d5dc515d4",
+      "contract_sha256": "bde6b782b530c13ab55e3d1b832ab4a296a7acfa8d7062c2cca81ba61001ed31",
+      "prose_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "skills/flow/SKILL.prospective.md",
+        "revision": null,
+        "reference": "step:closed marker block"
+      },
+      "contract_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "flow/graph.json",
+        "revision": null,
+        "reference": "steps[id=closed] and outgoing edges"
+      }
+    }
+  ],
+  "events": [
+    {
+      "id": "evt:closed-origin",
+      "subject": {
+        "binding": "revision",
+        "id": "atom:ae16c4e29b584134da7f6432c9ebfb06",
+        "prose_sha256": null,
+        "contract_sha256": null
+      },
+      "kind": "adoption",
+      "occurred_at": "2026-10-15T00:00:00Z",
+      "time_uncertainty": null,
+      "recorded_at": "2026-11-06T06:00:00Z",
+      "recorder": "agent",
+      "predecessors": [],
+      "claim": {
+        "authorship": {
+          "actor": "user",
+          "role": "goal",
+          "statement": "Paraphrase: user requested sparse gated flow steps with explicit provenance and revision-bound gates; agent authored the closed step contract and sidecar.",
+          "basis": "observed",
+          "reason": null,
+          "supplier": null,
+          "original_author": null
+        },
+        "adoption": {
+          "status": "accepted",
+          "actor": "user",
+          "target": {
+            "binding": "scope",
+            "reference": "flows:records:docs/specs/2026-11-06-native-dev-flow-design.md",
+            "revision": "0f17dbeb8888eab5f4993dc88f26a4d2bfe8b038",
+            "scope": "flows-8d2f2d native dev-flow design and flows-72072a implementation"
+          },
+          "evidence": [
+            "src:typed-gates-2026-10-15",
+            "src:native-dev-flow-2026-11-06"
+          ],
+          "covers_clauses": false
+        },
+        "evidence_quality": [
+          {
+            "source": "src:typed-gates-2026-10-15",
+            "quality": "originating-request/proposal"
+          },
+          {
+            "source": "src:native-dev-flow-2026-11-06",
+            "quality": "later-restatement"
+          }
+        ]
+      },
+      "evidence": [
+        "src:typed-gates-2026-10-15",
+        "src:native-dev-flow-2026-11-06"
+      ],
+      "searches": []
+    }
+  ],
+  "incidents": [],
+  "assessments": [
+    {
+      "schema": 1,
+      "id": "asmt:closed-effectiveness-trial-1",
+      "kind": "effectiveness",
+      "subject": {
+        "binding": "revision",
+        "id": "atom:ae16c4e29b584134da7f6432c9ebfb06",
+        "prose_sha256": null,
+        "contract_sha256": null
+      },
+      "question": "Does the gated flow reduce delivered defective units (m4_defective) in randomized assignment?",
+      "assessor": {
+        "label": "none",
+        "session": null
+      },
+      "recorded_at": "2026-11-06T06:00:00Z",
+      "evidence": [
+        "src:flow-trial-1"
+      ],
+      "context": {
+        "name": "flow-trial-1-multi-harness",
+        "model": {
+          "value": null,
+          "reason": "Multi-session randomized trial across harnesses and models."
+        },
+        "harness": {
+          "name": null,
+          "version": null,
+          "reason": "Spans claude-code and codex sessions in tack and obs."
+        },
+        "instructions": [],
+        "environment": {
+          "os": {
+            "value": "linux",
+            "reason": null
+          },
+          "trial": {
+            "value": "flow-trial-1 (read_on 2027-02-16)",
+            "reason": null
+          }
+        }
+      },
+      "instruction_dependencies": {
+        "items": [],
+        "rationale": null
+      },
+      "result": {
+        "mode": "experiment",
+        "procedure": "Randomized work-item trial flow-trial-1 in tack and obs (enroll 2026-10-05..2026-11-29, read_on 2027-02-16).",
+        "cases": [],
+        "comparator": "flow off (standard Superpowers/planned/direct without flow gate notes)",
+        "outcome": "unknown (pending 2027-02-16 readout; no early peeking allowed)",
+        "limitations": [
+          "Enrollment is active; effectiveness is explicitly unknown until read_on 2027-02-16."
+        ]
+      },
+      "limitations": [
+        "Enrollment is active; effectiveness is explicitly unknown until read_on 2027-02-16."
+      ],
+      "supersedes": []
+    }
+  ],
+  "sources": [
+    {
+      "id": "src:flow-machine-2026-09-15",
+      "locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "docs/flow-machine.md",
+        "revision": null,
+        "reference": "Reference flow state machine"
+      },
+      "source_time": "2026-09-15T00:00:00Z",
+      "inspected_at": "2026-11-06T06:00:00Z",
+      "access": "available",
+      "representation": "raw",
+      "sha256": null,
+      "preservation": null,
+      "raw_sha256": null,
+      "transformation": null
+    },
+    {
+      "id": "src:typed-gates-2026-10-15",
+      "locator": {
+        "kind": "git",
+        "owner": "flows:records",
+        "path": "docs/specs/2026-10-15-typed-gates-design.md",
+        "revision": null,
+        "reference": "flows-912ac5 typed-gates spec in detached records"
+      },
+      "source_time": "2026-10-15T00:00:00Z",
+      "inspected_at": "2026-11-06T06:00:00Z",
+      "access": "available",
+      "representation": "portable-derivative",
+      "sha256": null,
+      "preservation": {
+        "kind": "git",
+        "owner": "flows:records",
+        "path": "docs/specs/2026-10-15-typed-gates-design.md",
+        "revision": null,
+        "reference": "Stored in detached private records repository"
+      },
+      "raw_sha256": null,
+      "transformation": "paraphrase of private records design spec"
+    },
+    {
+      "id": "src:multi-round-verdict-2026-11-05",
+      "locator": {
+        "kind": "git",
+        "owner": "flows:records",
+        "path": "docs/specs/2026-11-05-multi-round-verdict-findings-design.md",
+        "revision": null,
+        "reference": "flows-9e2821 multi-round verdict spec in detached records"
+      },
+      "source_time": "2026-11-05T00:00:00Z",
+      "inspected_at": "2026-11-06T06:00:00Z",
+      "access": "available",
+      "representation": "portable-derivative",
+      "sha256": null,
+      "preservation": {
+        "kind": "git",
+        "owner": "flows:records",
+        "path": "docs/specs/2026-11-05-multi-round-verdict-findings-design.md",
+        "revision": null,
+        "reference": "Stored in detached private records repository"
+      },
+      "raw_sha256": null,
+      "transformation": "paraphrase of private records design spec"
+    },
+    {
+      "id": "src:native-dev-flow-2026-11-06",
+      "locator": {
+        "kind": "git",
+        "owner": "flows:records",
+        "path": "docs/specs/2026-11-06-native-dev-flow-design.md",
+        "revision": "0f17dbeb8888eab5f4993dc88f26a4d2bfe8b038",
+        "reference": "flows-8d2f2d native dev-flow design spec Revision 4"
+      },
+      "source_time": "2026-11-06T06:00:00Z",
+      "inspected_at": "2026-11-06T06:00:00Z",
+      "access": "available",
+      "representation": "portable-derivative",
+      "sha256": "3db0c27499b0093d13e5b8c4afdbd814d828026a9b96124c7f73b69e5264c8ba",
+      "preservation": {
+        "kind": "git",
+        "owner": "flows:records",
+        "path": "docs/specs/2026-11-06-native-dev-flow-design.md",
+        "revision": "0f17dbeb8888eab5f4993dc88f26a4d2bfe8b038",
+        "reference": "Stored in detached private records repository"
+      },
+      "raw_sha256": "3db0c27499b0093d13e5b8c4afdbd814d828026a9b96124c7f73b69e5264c8ba",
+      "transformation": "paraphrase of private records design spec"
+    },
+    {
+      "id": "src:flow-trial-1",
+      "locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "evals/trials/flow-trial-1.md",
+        "revision": null,
+        "reference": "Frozen randomized trial registration"
+      },
+      "source_time": "2026-10-05T00:00:00Z",
+      "inspected_at": "2026-11-06T06:00:00Z",
+      "access": "available",
+      "representation": "raw",
+      "sha256": null,
+      "preservation": null,
+      "raw_sha256": null,
+      "transformation": null
+    }
+  ],
+  "searches": []
+}

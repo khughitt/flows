@@ -1,0 +1,288 @@
+#!/usr/bin/env python3
+"""Deterministic task reviewer effort; see docs/trials.md. Ships inactive."""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+
+__all__ = ['arm_of', 'main']
+
+POLICY = {
+    'id': 'reviewer-effort-1',
+    'salt_hex': '4297c893d12e2d692532c1986871edcaf324c63cd484836537b032ec752af421',
+    'activation_at': '2026-11-30T00:00:00Z',
+    'projects': [
+        'atoms',
+        'autonomy',
+        'band',
+        'beliefs',
+        'dots',
+        'fam',
+        'flows',
+        'forge',
+        'glean',
+        'hostkit',
+        'hq',
+        'lit',
+        'look',
+        'lore',
+        'material',
+        'mind6',
+        'mm',
+        'nodes',
+        'ns',
+        'obs',
+        'ops',
+        'pressure',
+        'prism',
+        'quarry',
+        'refs',
+        'relay',
+        'sci',
+        'sun',
+        'tasks',
+        'trans',
+        'tui',
+        'vdocs',
+        'wali',
+    ],
+    'routes': [
+        ('codex', 'gpt-6.1-sol'),
+        ('claude-code', 'claude-opus-5-5'),
+    ],
+}
+ID = re.compile(r'[a-z][a-z0-9]*-[0-9a-f]{6}\Z')
+EFFORT = re.compile(r'effort: (\S+) — unit (\S+) — assigned (medium|high)\Z')
+
+
+class EffortError(Exception):
+    """Invalid input, history or task operation (exit 2)."""
+
+
+class MissingTask(Exception):
+    """Task not found (exit 1)."""
+
+
+def _id(value):
+    if not isinstance(value, str) or not ID.fullmatch(value):
+        raise EffortError('expected a canonical task id')
+    return value
+
+
+def arm_of(policy_id: str, salt_hex: str, original_task_id: str) -> str:
+    _id(original_task_id)
+    if not isinstance(policy_id, str) or not re.fullmatch(r'[a-z0-9-]+', policy_id):
+        raise EffortError('invalid policy id')
+    if not isinstance(salt_hex, str) or not re.fullmatch(r'[0-9a-f]{64}', salt_hex):
+        raise EffortError('salt must be 256-bit lowercase hex')
+    payload = json.dumps(['review-effort-v1', policy_id, salt_hex, original_task_id],
+                         separators=(',', ':')).encode('utf-8')
+    return 'high' if hashlib.sha256(payload).digest()[0] & 1 else 'medium'
+
+
+def _instant(value):
+    if not isinstance(value, str):
+        raise EffortError('review/policy timestamp must be an aware ISO instant')
+    try:
+        at = dt.datetime.fromisoformat(value.replace('Z', '+00:00'))
+    except ValueError:
+        raise EffortError('invalid review/policy timestamp') from None
+    if at.tzinfo is None:
+        raise EffortError('review/policy timestamp requires timezone')
+    return at
+
+
+class _Tasks:
+    def _run(self, *args):
+        try:
+            result = subprocess.run([os.environ.get('REVIEW_EFFORT_TASKS', 'tasks'), *args, '--json'], capture_output=True,
+                                    text=True, timeout=30)
+            data = json.loads(result.stdout if result.returncode == 0 else result.stderr or result.stdout)
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            raise EffortError('tasks unavailable or returned invalid JSON') from None
+        if result.returncode:
+            if isinstance(data, dict) and isinstance(data.get('error'), dict) and data['error'].get('kind') == 'task_not_found':
+                raise MissingTask('task not found')
+            raise EffortError('tasks command failed; inspect tasks directly')
+        if not isinstance(data, dict) or data.get('warnings'):
+            # A write can succeed locally while its required commit failed.
+            raise EffortError('tasks returned warnings; inspect tasks before retrying')
+        return data
+
+    def resolve(self, ids):
+        return {row['input']: row for row in self._run('resolve', *ids)['results']}
+
+    def show(self, task_id):
+        return self._run('show', task_id)['task']
+
+    def note(self, task_id, text):
+        self._run('note', task_id, text)
+
+
+def _canonical(tasks, value):
+    row = tasks.resolve([value])[value]
+    if row['status'] != 'resolved':
+        raise EffortError('unresolved task/project identity')
+    return row.get('id', row.get('prefix'))
+
+
+def _current_task(tasks, task_id):
+    # Registry aliases rename prefixes; actual task moves live in tombstones.
+    seen = set()
+    while True:
+        canonical = _id(_canonical(tasks, task_id))
+        if canonical in seen:
+            raise EffortError('task move cycle')
+        seen.add(canonical)
+        try:
+            task = tasks.show(canonical)
+        except MissingTask:
+            if len(seen) == 1:
+                raise
+            raise EffortError('task move destination unavailable') from None
+        if task['id'] != canonical:
+            raise EffortError('task identity disagrees with resolution')
+        if task['status'] != 'moved':
+            return canonical, task
+        task_id = _id(task['moved_to'])
+
+
+def _assign(task_id, harness, model, tasks, policy, now):
+    canonical, task = _current_task(tasks, task_id)
+    notes = task.get('notes', [])  # tasks omits empty arrays.
+    if not isinstance(notes, list) or any(not isinstance(n, dict) or
+            not isinstance(n.get('text'), str) for n in notes):
+        raise EffortError('task note history unavailable')
+    assignments = set()
+    for n in notes:
+        if n['text'].startswith('effort:'):
+            match = EFFORT.fullmatch(n['text'])
+            if not match:
+                raise EffortError('malformed effort note')
+            assignments.add(match.groups())
+    if len(assignments) > 1:
+        raise EffortError('conflicting assignment notes')
+    recorded = bool(assignments)
+    unit = canonical
+    if recorded:
+        prior_policy, unit, arm = next(iter(assignments))
+        resolved_unit = _id(_canonical(tasks, _id(unit)))
+        if resolved_unit != canonical:
+            try:
+                resolved_unit, _ = _current_task(tasks, unit)
+            except MissingTask:
+                raise EffortError('original assignment identity unavailable') from None
+        if prior_policy != policy['id'] or resolved_unit != canonical:
+            raise EffortError('assignment policy/unit contradicts current identity')
+        if arm != arm_of(policy['id'], policy['salt_hex'], unit):
+            raise EffortError('recorded arm contradicts hash')
+    result = dict(status='inactive', policy=policy['id'], unit=unit,
+                  assigned=None, recorded=recorded, reason='policy inactive')
+    if policy['activation_at'] is None:
+        return result
+    activation = _instant(policy['activation_at'])
+    if now < activation:
+        result['reason'] = 'activation is in the future'
+        return result
+    if (harness, model) not in [tuple(route) for route in policy['routes']]:
+        return {**result, 'status': 'unsupported', 'reason': 'unsupported harness/model'}
+    projects = [p for p in policy['projects']
+                if _canonical(tasks, p) == canonical.split('-')[0]]
+    if len(projects) > 1:
+        raise EffortError('ambiguous participating project identity')
+    if not projects:
+        return {**result, 'status': 'unsupported', 'reason': 'unsupported project'}
+    # Parse every relevant timestamp, even if an earlier note already excludes.
+    reviews = [_instant(n.get('at')) for n in notes if n['text'].startswith('review:')]
+    if any(at < activation for at in reviews):
+        return {**result, 'status': 'excluded', 'reason': 'pre-activation review note'}
+    if not recorded:
+        if task.get('moved_from'):
+            raise EffortError('moved task lacks original assignment identity')
+        unit = _id(projects[0] + '-' + canonical.rsplit('-', 1)[1])
+        if _canonical(tasks, unit) != canonical:
+            raise EffortError('original assignment identity unresolved')
+        arm = arm_of(policy['id'], policy['salt_hex'], unit)
+        tasks.note(canonical, f"effort: {policy['id']} — unit {unit} — assigned {arm}")
+    return dict(status='assigned', policy=policy['id'], unit=unit, assigned=arm,
+                recorded=True, reason=None)
+
+
+def _protect(task_id, tasks, policy, now):
+    """Read the policy population independently of the route or effort draw."""
+    if policy['activation_at'] is None or now < _instant(policy['activation_at']):
+        return False
+    canonical, task = _current_task(tasks, task_id)
+    history = [task]
+    seen = {canonical}
+    while predecessor := history[-1].get('moved_from'):
+        prior = _id(_canonical(tasks, _id(predecessor)))
+        if prior in seen:
+            raise EffortError('task predecessor cycle')
+        record = tasks.show(prior)
+        if (record['id'] != prior or record['status'] != 'moved'
+                or _canonical(tasks, _id(record['moved_to'])) != history[-1]['id']):
+            raise EffortError('task predecessor does not bind the destination')
+        seen.add(prior)
+        history.append(record)
+    origin = history[-1]['id'].split('-')[0]
+    projects = [_canonical(tasks, p) for p in policy['projects']]
+    if len(projects) != len(set(projects)):
+        raise EffortError('ambiguous participating project identity')
+    if origin not in projects:
+        return False
+    activation = _instant(policy['activation_at'])
+    reviews = []
+    for record in history:
+        notes = record.get('notes', [])
+        if not isinstance(notes, list):
+            raise EffortError('task note history unavailable')
+        reviews.extend(_instant(n.get('at')) for n in notes if n['text'].startswith('review:'))
+    return not any(at < activation for at in reviews)
+
+
+def main(argv=None, *, tasks=None, policy=None, now=None) -> int:
+    policy = POLICY if policy is None else policy
+    argv = list(sys.argv[1:] if argv is None else argv)
+    parser = argparse.ArgumentParser(description=__doc__)
+    compute = bool(argv and argv[0] == 'compute')
+    parser.add_argument('task_id')
+    protect = bool(argv and argv[0] == 'protect')
+    if not compute and not protect:
+        parser.add_argument('--harness', required=True)
+        parser.add_argument('--model', required=True)
+    try:
+        try:
+            args = parser.parse_args(argv[1:] if compute or protect else argv)
+        except SystemExit as error:
+            return int(error.code)
+        task_id = _id(args.task_id)
+        if compute:
+            result = dict(status='assigned', policy=policy['id'], unit=task_id,
+                          assigned=arm_of(policy['id'], policy['salt_hex'], task_id),
+                          recorded=False, reason='calculation only; eligibility not checked')
+        elif protect:
+            result = dict(policy=policy['id'], protected=_protect(task_id, _Tasks() if tasks is None else tasks,
+                                                                 policy, now or dt.datetime.now(dt.timezone.utc)))
+        else:
+            result = _assign(task_id, args.harness, args.model,
+                             _Tasks() if tasks is None else tasks, policy,
+                             dt.datetime.now(dt.timezone.utc) if now is None else now)
+        print(json.dumps(result))
+        return 0
+    except MissingTask as error:
+        print(f'review-effort: {error}', file=sys.stderr)
+        return 1
+    except (EffortError, KeyError, TypeError, ValueError) as error:
+        print(f'review-effort: {error}', file=sys.stderr)
+        return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())

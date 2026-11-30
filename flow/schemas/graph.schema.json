@@ -1,0 +1,153 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "A flow graph: steps and edges with their gate contracts (docs/flow-machine.md)",
+  "type": "object",
+  "required": ["schema", "flow", "steps", "edges", "back_edges"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": 2 },
+    "flow": { "type": "string", "minLength": 1 },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "atom_id", "produces", "status", "prose_ref", "outcome_contract", "footprint"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z]+$" },
+          "atom_id": { "type": "string", "pattern": "^atom:[0-9a-f]{32}$" },
+          "produces": { "type": ["string", "null"] },
+          "status": { "type": "array", "minItems": 1, "items": { "enum": ["idea", "todo", "doing", "done"] } },
+          "prose_ref": {
+            "type": "object",
+            "required": ["file", "marker"],
+            "additionalProperties": false,
+            "properties": {
+              "file": { "type": "string", "minLength": 1 },
+              "marker": { "type": "string", "pattern": "^step:[a-z]+$" }
+            }
+          },
+          "outcome_contract": {
+            "type": "object",
+            "required": ["intended_outcome", "produced_artifact", "expected_effect", "verification_receipt"],
+            "additionalProperties": false,
+            "properties": {
+              "intended_outcome": { "type": "string", "minLength": 1 },
+              "produced_artifact": { "type": "string", "minLength": 1 },
+              "expected_effect": { "type": "string", "minLength": 1 },
+              "verification_receipt": { "type": "string", "minLength": 1 }
+            }
+          },
+          "footprint": {
+            "type": "object",
+            "required": ["touches", "needs"],
+            "additionalProperties": false,
+            "properties": {
+              "touches": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+              "needs": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+            }
+          }
+        }
+      }
+    },
+    "edges": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/edge" } },
+    "back_edges": { "type": "array", "items": { "$ref": "#/$defs/backEdge" } }
+  },
+  "$defs": {
+    "record": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "required": ["note", "example"],
+          "additionalProperties": false,
+          "properties": {
+            "note": { "type": "string", "minLength": 1 },
+            "example": { "type": "string", "minLength": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["command"],
+          "additionalProperties": false,
+          "properties": { "command": { "type": "string", "minLength": 1 } }
+        }
+      ]
+    },
+    "loop": {
+      "type": "object",
+      "required": ["kind", "round_kind", "max_reviews", "max_fix_passes", "round_record", "cap_exhausted_action"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "corrective_review" },
+        "round_kind": { "enum": ["spec", "plan", "impl"] },
+        "max_reviews": { "const": 6 },
+        "max_fix_passes": { "const": 5 },
+        "round_record": { "type": "string", "minLength": 1 },
+        "cap_exhausted_action": { "const": "park:decision" }
+      }
+    },
+    "subflow": {
+      "type": "object",
+      "required": ["kind", "entry", "exit", "path", "workspace"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "per_child" },
+        "entry": { "type": "string", "pattern": "^[a-z]+$" },
+        "exit": { "type": "string", "pattern": "^[a-z]+$" },
+        "path": { "enum": ["direct", "planned"] },
+        "workspace": { "type": "string", "minLength": 1 }
+      }
+    },
+    "stochastic": {
+      "type": "object",
+      "required": ["mechanism", "target", "default_budget"],
+      "additionalProperties": false,
+      "properties": {
+        "mechanism": { "enum": ["randomized_sample", "generative_specialization", "model_routing"] },
+        "target": { "type": "string", "minLength": 1 },
+        "default_budget": {
+          "type": "object",
+          "required": ["k", "metered_cost_usd"],
+          "additionalProperties": false,
+          "properties": {
+            "k": { "type": "integer", "minimum": 1 },
+            "metered_cost_usd": { "type": "number", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "edge": {
+      "type": "object",
+      "required": ["from", "to", "paths", "artifact", "check", "judge", "closes_on", "record"],
+      "additionalProperties": false,
+      "properties": {
+        "from": { "type": "string" },
+        "to": { "type": "string" },
+        "paths": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["direct", "planned"] } },
+        "derived": { "type": "boolean" },
+        "artifact": { "type": "string" },
+        "check": { "type": "string" },
+        "judge": { "enum": ["model", "human", "reviewer", "none"] },
+        "closes_on": { "type": "string", "pattern": "^(artifact|children|message:[a-z-]+|document:[a-z-]+)$" },
+        "record": { "$ref": "#/$defs/record" },
+        "loop": { "$ref": "#/$defs/loop" },
+        "subflow": { "$ref": "#/$defs/subflow" },
+        "stochastic": { "$ref": "#/$defs/stochastic" }
+      }
+    },
+    "backEdge": {
+      "type": "object",
+      "required": ["from", "to", "record", "why"],
+      "additionalProperties": false,
+      "properties": {
+        "from": { "type": "string" },
+        "to": { "type": "string" },
+        "derived": { "type": "boolean" },
+        "record": { "$ref": "#/$defs/record" },
+        "why": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

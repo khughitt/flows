@@ -1,0 +1,703 @@
+#!/usr/bin/env python3
+"""Flow gates as typed messages: post a gate question, read its answer, derive the notes.
+
+flow-gate ask <id> designed|planned --artifact <path> [--expires-days N]   post the gate question; prints "<qid> ..."
+flow-gate wait <qid> [--minutes M] [--interval S]        0 once an answer is saved; 3 still pending at the limit; 1 gone
+flow-gate answer <qid> accept|request-changes [--reason <text>]   relay an answer given in the terminal (surface terminal)
+flow-gate withdraw <qid>                                  void a pending gate question (reason asker)
+flow-gate take <id> <qid>                                 derive and write the notes; the first word printed is the outcome
+flow-gate verdict note <id> --checks <text>               derive the verified gate note from the active typed impl rounds
+
+Exit codes: 0 the gate passed, or the command succeeded; 1 error or contract break; 2 usage;
+3 the gate did not pass (take: changes-requested, declined, stale, waiting, gone; wait: pending).
+Outcome words take prints first: accepted, changes-requested, declined, stale, waiting, gone.
+
+Executables: `tasks` and `relay` on PATH, or FLOW_GATE_TASKS and FLOW_GATE_RELAY. The asker's
+relay agent id is FLOW_GATE_AGENT, else claude-code:<CLAUDE_CODE_SESSION_ID>, else
+codex:<CODEX_THREAD_ID>; it must be <claude-code|codex|opencode>:<id>, the identities relay
+accepts, and `ask` fails naming the variable when none is available.
+Reviews are recorded with `review record` and dispositioned with `review decide` (bin/review).
+Contracts: docs/flow-machine.md; operation: docs/runbooks/typed-gate-live.md.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from pathlib import Path
+
+import jsonschema
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+SCHEMAS = ROOT / "flow" / "schemas"
+sys.path.insert(0, str(ROOT / "src"))
+
+from flows import flow_state, task_records  # noqa: E402
+from flows.review import decisions, dispatch as review_dispatch, rounds  # noqa: E402
+from flows.review.artifacts import BindingError, bind_live_file  # noqa: E402
+from flows.review.contracts import ContractError, encode  # noqa: E402
+
+ATTEMPTS = 3
+GATE_KIND = {"designed": "spec", "planned": "plan"}
+ANSWER_HOLDING = ("answered", "undeliverable")
+GONE = ("expired", "withdrawn", "released")
+DAY_MS = 86_400_000
+ACCEPT = {"id": "accept", "label": "Accept", "description": "Approved at this revision; the next stage starts."}
+REQUEST = {"id": "request-changes", "label": "Request changes",
+           "description": "Not approved. Say what to change in the reason, or at the desk."}
+
+
+def load_flow_state():
+    script = HERE / "flow-state"
+    spec = importlib.util.spec_from_loader("flow_state", loader=None)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["flow_state"] = mod
+    exec(compile(script.read_text(), str(script), "exec"), mod.__dict__)
+    return mod
+
+
+FS = load_flow_state()
+
+
+class GateError(Exception):
+    """Exit 1: an error or a contract break."""
+
+
+class Usage(Exception):
+    """Exit 2."""
+
+
+class RelayError(GateError):
+    def __init__(self, code: str, message: str):
+        super().__init__(f"relay {code}: {message}")
+        self.code = code
+
+
+# --- executables --------------------------------------------------------------------
+
+def _json(stdout: str) -> dict:
+    try:
+        return json.loads(stdout) if stdout.strip() else {}
+    except ValueError:
+        return {}
+
+
+def tasks_exe() -> str:
+    """Resolved at every call: tests set the variables after this module is imported."""
+    exe = os.environ.get("FLOW_GATE_TASKS", "tasks")
+    if "FLOW_GATE_TASKS" in os.environ:
+        os.environ.setdefault("FLOW_STATE_TASKS", exe)
+    return exe
+
+
+def relay_exe() -> str:
+    return os.environ.get("FLOW_GATE_RELAY", "relay")
+
+
+def tasks(*args: str) -> dict:
+    exe = tasks_exe()
+    try:
+        r = subprocess.run([exe, *args], text=True, capture_output=True)
+    except OSError as e:
+        raise GateError(f"cannot run tasks ({exe}): {e.strerror}; set FLOW_GATE_TASKS to the executable") from e
+    if r.returncode != 0:
+        raise GateError(f"tasks {args[0]} failed: {r.stdout.strip() or r.stderr.strip()}")
+    return _json(r.stdout)
+
+
+def relay_entry(*args: str) -> dict:
+    """One `relay inbox …` call; the entry on success, RelayError with relay's code otherwise.
+    relay's --json failure envelope is on stderr: {"error": {"kind", "detail": "<CODE>: <message>"}}."""
+    exe = relay_exe()
+    try:
+        r = subprocess.run([exe, "inbox", *args, "--json"], text=True, capture_output=True)
+    except OSError as e:
+        raise RelayError("RELAY_MISSING", f"cannot run relay ({exe}): {e.strerror}; set FLOW_GATE_RELAY to the executable") from e
+    out = _json(r.stdout)
+    if r.returncode == 0 and "entry" in out:
+        return out["entry"]
+    detail = (_json(r.stderr).get("error") or {}).get("detail") or r.stderr.strip() or r.stdout.strip()
+    code, sep, message = detail.partition(":")
+    code = code.strip() if sep and re.fullmatch(r"[A-Z_]+", code.strip()) else "RELAY_FAILED"
+    raise RelayError(code, message.strip() if sep else detail)
+
+
+def repo_root(cwd: str | None = None) -> Path:
+    try:
+        r = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd, text=True, capture_output=True)
+    except OSError as e:
+        raise GateError(f"cannot read checkout {cwd}: {e.strerror}") from e
+    if r.returncode != 0:
+        raise GateError(f"not inside a git repository (checkout {cwd or Path.cwd()})")
+    return Path(r.stdout.strip()).resolve()
+
+
+def blob(repo: Path, rel: str) -> str:
+    """The artifact's revision: its git blob hash as it is on disk (artifact revision contract)."""
+    r = subprocess.run(["git", "hash-object", "--", rel], cwd=repo, text=True, capture_output=True)
+    if r.returncode != 0:
+        raise GateError(f"cannot hash {rel}: {r.stderr.strip()}")
+    return r.stdout.strip()
+
+
+AGENT_RE = re.compile(r"^(claude-code|codex|opencode):\S+$")   # relay's Harness enum
+
+
+def agent_id() -> str:
+    """The asker's relay agent id. relay refuses any other harness as INVALID_MESSAGE, so an
+    unsupported identity is refused here, before a question is built."""
+    candidate = os.environ.get("FLOW_GATE_AGENT")
+    if not candidate and os.environ.get("CLAUDE_CODE_SESSION_ID"):
+        candidate = f"claude-code:{os.environ['CLAUDE_CODE_SESSION_ID']}"
+    if not candidate and os.environ.get("CODEX_THREAD_ID"):
+        candidate = f"codex:{os.environ['CODEX_THREAD_ID']}"
+    if not candidate:
+        raise GateError("no session identity: set FLOW_GATE_AGENT to <claude-code|codex|opencode>:<id> "
+                        "(CLAUDE_CODE_SESSION_ID and CODEX_THREAD_ID supply it in those harnesses)")
+    if not AGENT_RE.match(candidate):
+        raise GateError(f"identity {candidate!r} is not one relay accepts: <claude-code|codex|opencode>:<id>")
+    return candidate
+
+
+# --- the gate question ---------------------------------------------------------------
+
+def build_question(task: dict, gate: str, artifact: str, revision: str, agent: str, now_ms: int, expires_days: int) -> dict:
+    qid = str(uuid.uuid4())
+    what = "Design spec" if gate == "designed" else "Plan"
+    tail = f"\n{what} at {artifact}, revision {revision[:12]}: accept it, or request changes?"
+    head = f"{task['id']} — {task['title']}"
+    prompt = head[: max(0, 1000 - len(tail))] + tail
+    return {
+        "schema": 1, "id": qid, "kind": "question", "correlationId": qid,
+        "from": {"kind": "agent", "agentId": agent}, "to": {"kind": "user"},
+        "createdAt": now_ms,
+        "context": {"project": task["id"].split("-")[0], "taskId": task["id"], "cwd": os.getcwd()},
+        "body": {
+            "class": "artifact-review", "expiresAt": now_ms + expires_days * DAY_MS, "native": None,
+            "artifact": {"ref": artifact, "revision": revision}, "supersedes": None,
+            "items": [
+                {"id": "decision", "header": gate, "prompt": prompt, "type": "single",
+                 "options": [ACCEPT, REQUEST], "recommended": None, "allowOther": False, "maxLength": None},
+                {"id": "reason", "header": "reason",
+                 "prompt": "What to change (or a comment on an accept). May be left empty.",
+                 "type": "text", "options": [], "recommended": None, "allowOther": False, "maxLength": 500},
+            ],
+        },
+    }
+
+
+def cmd_ask(task_id: str, gate: str, artifact: str, expires_days: int) -> int:
+    if gate not in GATE_KIND:
+        raise Usage("ask takes designed or planned")
+    if re.search(r"\s", artifact):
+        raise GateError(f"artifact path {artifact!r} contains whitespace; the gate note's reference is one token")
+    repo = repo_root()
+    if not (repo / artifact).is_file():
+        raise GateError(f"artifact {artifact} is not a file under {repo}")
+    task = tasks("show", task_id)["task"]
+    revision = blob(repo, artifact)
+    q = build_question(task, gate, artifact, revision, agent_id(), int(time.time() * 1000), expires_days)
+    jsonschema.validate(q, json.loads((SCHEMAS / "gate-question.schema.json").read_text()))
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "question.json"
+        path.write_text(json.dumps(q))
+        relay_entry("ask", "--file", str(path))
+    print(f"{q['id']} gate question posted: {gate} of {task_id}, {artifact} at {revision[:12]}.\n"
+          f"Answer on the phone, with `relay inbox answer {q['id']} decision=accept reason=text:`, "
+          f"or tell me here (I relay it with `flow-gate answer {q['id']} …`); "
+          f"then resume in {repo} and run `flow-gate take {task_id} {q['id']}`.")
+    return 0
+
+
+def cmd_wait(qid: str, minutes: float, interval: float) -> int:
+    deadline = time.monotonic() + minutes * 60
+    while True:
+        try:
+            entry = relay_entry("show", qid)
+        except RelayError as e:
+            if e.code == "NOT_FOUND":
+                print(f"gone {qid} (no entry)")
+                return 1
+            raise
+        state = entry["state"]
+        if state in ANSWER_HOLDING or state == "consumed":
+            print(f"answered {qid} ({state})")
+            return 0
+        if state in GONE:
+            print(f"gone {qid} ({state})")
+            return 1
+        if time.monotonic() >= deadline:
+            print(f"waiting {qid} ({state})")
+            return 3
+        time.sleep(interval)
+
+
+def cmd_answer(qid: str, decision: str, reason: str) -> int:
+    if decision not in ("accept", "request-changes"):
+        raise Usage("answer takes accept or request-changes")
+    entry = relay_entry("answer", qid, f"decision={decision}", f"reason=text:{reason}", "--surface", "terminal")
+    print(f"{entry['state']} {qid}")
+    return 0
+
+
+def cmd_withdraw(qid: str) -> int:
+    entry = relay_entry("withdraw", qid, "--reason", "asker")
+    print(f"{entry['state']} {qid}")
+    return 0
+
+
+# --- the record ---------------------------------------------------------------------
+
+ROUND_NOTE_RE = re.compile(r"^review: (spec|plan|impl) round ([1-9]\d*) — ")
+HEAD_RE = re.compile(rf"^(?P<shape>gate comment|changes requested|declined|stale answer) \(message: (?P<qid>{FS.UUID}), surface: (?P<surface>[a-z]+)(, round: (?P<kind>spec|plan) (?P<n>[1-9]\d*))?\)")
+
+
+def notes_of(task: dict) -> list[dict]:
+    return task.get("notes") or []
+
+
+def note_message(text: str) -> str | None:
+    """The question id a note is keyed on: a typed gate note's binding, or an outcome note's
+    head. Prose that merely mentions `message: <qid>` keys nothing."""
+    t = text.strip()
+    p = FS.parse_note(t)
+    if p.kind == "gate":
+        return p.binding.message if p.binding else None
+    head = HEAD_RE.match(t)
+    return head.group("qid") if head else None
+
+
+def keyed_notes(notes: list[dict], qid: str) -> list[dict]:
+    return [n for n in notes if note_message(n["text"]) == qid]
+
+
+def one_line(text: str) -> str:
+    return " ".join(text.split())
+
+
+def check_note(text: str) -> tuple[int, str]:
+    """flow-state's judgement of a note; a deferred finding's owner it cannot read is a GateError."""
+    try:
+        return FS.check_note(text)
+    except FS.OwnerLookupError as e:
+        raise GateError(str(e))
+
+
+def write_bundle(task_id: str, texts: list[str], checked: bool = False) -> None:
+    """Check every note of a bundle, then write them in order (note validation contract).
+    `checked` says the caller checked these exact texts before its own writes: a second check
+    would re-read deferred owners, and an owner that closed in between would strand those writes."""
+    for t in [] if checked else texts:
+        code, line = check_note(t)
+        if code != 0:
+            raise GateError(f"bundle note fails check ({line}): {t}")
+    for t in texts:
+        tasks("note", task_id, t, "--stamp")
+
+
+def consume(qid: str) -> None:
+    try:
+        relay_entry("take", qid)
+    except RelayError as e:
+        print(f"flow-gate: consume failed: {e}", file=sys.stderr)
+
+
+def finish(word: str, code: int, qid: str, task_id: str) -> int:
+    print(f"{word} {qid}")
+    try:
+        print(FS.render(FS.state_of(task_id, True)))
+    except SystemExit as e:
+        print(f"flow-gate: state unavailable: {e}", file=sys.stderr)
+    return code
+
+
+# --- bundles (gate bundle/round contract) -----------------------------------------------------------------
+
+def bundle(outcome: str, *, gate: str, artifact: str, revision: str, qid: str, surface: str,
+           kind: str, n: int, reason: str | None, old: str | None = None) -> list[str]:
+    if outcome == "accepted":
+        out = [f"gate: {gate} {artifact} — revision: {revision}; message: {qid}; surface: {surface}; round: {kind} {n}",
+               f"review: {kind} round {n} — verdict: accept; findings: none; reviewer: human"]
+        if reason:
+            out.append(f"gate comment (message: {qid}, surface: {surface}): {reason}")
+        return out
+    if outcome == "changes-requested":
+        return [f"changes requested (message: {qid}, surface: {surface}, round: {kind} {n}): {reason or 'reason to follow at the desk'}",
+                f"review: {kind} round {n} — verdict: revise; findings: requested 1; reviewer: human"]
+    if outcome == "declined":
+        return [f"declined (message: {qid}, surface: {surface})"]
+    if outcome == "stale":
+        return [f"stale answer (message: {qid}, surface: {surface}): answered revision {old}, artifact now {revision}"]
+    raise ValueError(outcome)
+
+
+EXIT = {"accepted": 0, "changes-requested": 3, "declined": 3, "stale": 3, "waiting": 3, "gone": 3}
+
+
+def read_answer(entry: dict) -> dict:
+    """The gate, artifact, surface, decision and reason of an entry's answer; GateError on a contract break."""
+    q, a = entry["question"], entry["answer"]
+    if not a:
+        raise GateError(f"contract break: entry {entry['id']} is {entry['state']} without an answer")
+    items = q["body"]["items"]
+    gate = items[0]["header"] if items else ""
+    if gate not in GATE_KIND or not q["body"].get("artifact"):
+        raise GateError(f"contract break: entry {entry['id']} is not a gate question")
+    body = a["body"]
+    out = {"gate": gate, "kind": GATE_KIND[gate], "artifact": q["body"]["artifact"]["ref"],
+           "surface": body["surface"], "outcome": body["outcome"], "revision": body["artifactRevision"],
+           "decision": None, "reason": None}
+    if body["outcome"] == "declined":
+        return out
+    values = body.get("values") or {}
+    decision = (values.get("decision") or {}).get("optionIds")
+    if decision not in (["accept"], ["request-changes"]):
+        raise GateError(f"contract break: decision {decision!r} is not accept or request-changes")
+    if "reason" not in values or values["reason"].get("type") != "text":
+        raise GateError("contract break: the answer carries no reason item")
+    out["decision"] = decision[0]
+    out["reason"] = one_line(values["reason"]["text"])
+    return out
+
+
+def complete(task_id: str, notes: list[dict], qid: str, keyed: list[dict]) -> int:
+    """Step 0 of take (partial bundle recovery contract): the record already carries the question; write only what the
+    bundle still lacks, keyed on the first note's reserved round."""
+    first = keyed[0]["text"].strip()
+    p = FS.parse_note(first)
+    head = HEAD_RE.match(first)
+    if p.kind == "gate" and p.binding:
+        outcome, kind, n, surface = "accepted", p.binding.round_kind, p.binding.round, p.binding.surface
+        gate, artifact, revision = p.state, p.binding.reference, p.binding.revision
+    elif head and head.group("shape") == "changes requested":
+        outcome, kind, n, surface = "changes-requested", head.group("kind"), int(head.group("n")), head.group("surface")
+        gate = artifact = revision = ""
+    elif head and head.group("shape") in ("declined", "stale answer"):
+        consume(qid)
+        return finish("declined" if head.group("shape") == "declined" else "stale", 3, qid, task_id)
+    else:
+        raise GateError(f"contract break: note {first!r} carries message: {qid} but is not a bundle's first note")
+    shapes = {HEAD_RE.match(k["text"].strip()).group("shape") for k in keyed if HEAD_RE.match(k["text"].strip())}
+    needs_comment = outcome == "accepted" and "gate comment" not in shapes
+    reason = None
+    entry = None
+    pruned = False
+    try:
+        entry = relay_entry("show", qid)
+    except RelayError as e:
+        if e.code == "NOT_FOUND":
+            pruned = True
+        elif needs_comment:
+            raise GateError(f"cannot recover the comment for {qid}: {e}; nothing written, retry when relay is reachable")
+    if entry and entry.get("answer"):
+        try:
+            reason = read_answer(entry)["reason"]
+        except GateError as e:
+            if needs_comment:
+                raise GateError(f"cannot recover the comment for {qid}: entry unreadable ({e}); nothing written")
+            print(f"flow-gate: entry unreadable on retry ({e}); using the record", file=sys.stderr)
+            entry = None
+    elif entry and needs_comment:
+        raise GateError(f"cannot recover the comment for {qid}: entry {entry['state']} carries no answer; nothing written")
+    if reason is None and outcome == "changes-requested":
+        reason = first.split("): ", 1)[1]
+        reason = None if reason == "reason to follow at the desk" else reason
+    have_round = any(ROUND_NOTE_RE.match(nt["text"].strip()) and ROUND_NOTE_RE.match(nt["text"].strip()).groups() == (kind, str(n)) for nt in notes)
+    full = bundle(outcome, gate=gate, artifact=artifact, revision=revision, qid=qid, surface=surface, kind=kind, n=n, reason=reason)
+    missing = []
+    for t in full:
+        if t.startswith("gate: ") or t.startswith("changes requested ("):
+            continue
+        if t.startswith("review: "):
+            if not have_round:
+                missing.append(t)
+        elif "gate comment" not in shapes:
+            missing.append(t)
+    if pruned and needs_comment:
+        print("flow-gate: comment lost: entry pruned", file=sys.stderr)
+    write_bundle(task_id, missing)
+    consume(qid)
+    return finish(outcome, EXIT[outcome], qid, task_id)
+
+
+def read_show(task_id: str) -> dict:
+    try:
+        return task_records.show(task_id)
+    except task_records.TasksError as e:
+        raise GateError(f"tasks show {task_id} failed: {e}") from e
+
+
+def publish_round(task_id: str, qid: str, a: dict, outcome: str, revision: str, bound: dict, show: dict) -> int:
+    """Reserve the round and write the bundle in one attach (reviewer protocol). A collision
+    re-reads the record: the winner may have published this same question, whose result take
+    then finishes with; otherwise the round goes to the next free number."""
+    kind = a["kind"]
+    for _ in range(ATTEMPTS):
+        n = rounds.round_reserved(show, kind) + 1
+        texts = bundle(outcome, gate=a["gate"], artifact=a["artifact"], revision=revision, qid=qid,
+                       surface=a["surface"], kind=kind, n=n, reason=a["reason"])
+        for text in texts:
+            code, line = check_note(text)
+            if code != 0:
+                raise GateError(f"bundle note fails check ({line}): {text}")
+        marker = rounds.reservation(task_id, kind, n, {"command": "flow-gate", "question": qid}, bound)
+        try:
+            with tempfile.TemporaryDirectory(prefix="flow-gate-") as d:
+                path = Path(d) / f"round-{kind}-{n}.json"
+                path.write_bytes(encode(marker))
+                task_records.attach_round(task_id, [path], texts)
+        except task_records.TasksError as e:
+            if e.kind != "attachment_exists":
+                raise GateError(f"publishing {kind} round {n} failed ({e}); nothing consumed: "
+                                "rerun take, which finds the round if tasks recorded it") from e
+            show = read_show(task_id)
+            notes = notes_of(show["task"])
+            keyed = keyed_notes(notes, qid)
+            if keyed:
+                return complete(task_id, notes, qid, keyed)
+            try:
+                mine = [m for m, doc in rounds.markers(show, kind) if doc["writer"].get("question") == qid]
+            except ContractError as e:
+                raise GateError(f"{e}; nothing consumed") from e
+            if mine:
+                raise GateError(f"contract break: round marker {kind} {mine[0]} names {qid} but no note does; "
+                                "nothing consumed")
+            continue
+        consume(qid)
+        return finish(outcome, EXIT[outcome], qid, task_id)
+    raise GateError(f"{kind} round {n} was taken by another writer {ATTEMPTS} times; nothing consumed: rerun take")
+
+
+def cmd_take(task_id: str, qid: str) -> int:
+    show = read_show(task_id)
+    task = show["task"]
+    notes = notes_of(task)
+    keyed = keyed_notes(notes, qid)
+    if keyed:
+        return complete(task_id, notes, qid, keyed)
+    try:
+        entry = relay_entry("show", qid)
+    except RelayError as e:
+        if e.code == "NOT_FOUND":
+            return finish("gone", 3, qid, task_id)
+        raise
+    owner = (entry["question"].get("context") or {}).get("taskId")
+    if owner != task_id:          # before any state branch: the refusal is unconditional
+        raise GateError(f"question {qid} belongs to task {owner}, not {task_id}; nothing written, nothing consumed")
+    origin = entry["question"]["context"].get("cwd")
+    if not isinstance(origin, str) or not Path(origin).is_absolute():
+        raise GateError(f"question {qid} has no absolute checkout cwd; nothing written, nothing consumed")
+    repo = repo_root()
+    if repo_root(origin) != repo:
+        raise GateError(f"question {qid} belongs to checkout {origin}, not {repo}; "
+                        "resume there; nothing written, nothing consumed")
+    state = entry["state"]
+    if state == "pending":
+        return finish("waiting", 3, qid, task_id)
+    if state in GONE:
+        return finish("gone", 3, qid, task_id)
+    if state not in ANSWER_HOLDING:
+        raise GateError(f"contract break: a detached entry cannot be {state}")
+    a = read_answer(entry)
+    if a["outcome"] == "declined":
+        write_bundle(task_id, bundle("declined", gate=a["gate"], artifact=a["artifact"], revision="", qid=qid,
+                                     surface=a["surface"], kind=a["kind"], n=0, reason=None))
+        consume(qid)
+        return finish("declined", 3, qid, task_id)
+    now = blob(repo, a["artifact"])
+    if a["revision"] != now:
+        write_bundle(task_id, bundle("stale", gate=a["gate"], artifact=a["artifact"], revision=now, qid=qid,
+                                     surface=a["surface"], kind=a["kind"], n=0, reason=None, old=a["revision"]))
+        consume(qid)
+        return finish("stale", 3, qid, task_id)
+    outcome = "accepted" if a["decision"] == "accept" else "changes-requested"
+    try:
+        bound = bind_live_file(repo / a["artifact"], now)
+    except BindingError as e:
+        raise GateError(f"cannot bind {a['artifact']}: {e}; nothing written, nothing consumed") from e
+    return publish_round(task_id, qid, a, outcome, now, bound, show)
+
+
+# --- CLI --------------------------------------------------------------------------------
+
+def _opt(rest: list[str], name: str, default: str | None) -> tuple[str | None, list[str]]:
+    if name in rest:
+        i = rest.index(name)
+        if i + 1 >= len(rest):
+            raise Usage(f"{name} needs a value")
+        return rest[i + 1], rest[:i] + rest[i + 2:]
+    return default, rest
+
+
+# --- the verified gate (review record contract) -------------------------------------------------
+
+GATE_TEXT = {("critical", "addressed"): "important addressed", ("important", "addressed"): "important addressed",
+             ("minor", "addressed"): "minor addressed", ("minor", "deferred"): "minor deferred"}
+
+
+def current_fingerprint(repo: Path) -> str:
+    try:
+        return FS.fingerprint(repo)
+    except (FS.DirtySubmodule, FS.WhereError) as e:
+        raise GateError(str(e))
+
+
+def gate_opened(notes: list[dict]) -> int:
+    """Where the current gate's window opens: the note after the last well-formed gate."""
+    start = 0
+    for i, n in enumerate(notes):
+        if FS.parse_note(n["text"].strip()).kind == "gate":
+            start = i + 1
+    return start
+
+
+def complete_rounds(show: dict) -> list[int]:
+    """The active impl rounds, each a complete typed record with its review note (design: R3-5)."""
+    active = rounds.active_impl_rounds(show, gate_opened(notes_of(show["task"])))
+    if not active:
+        raise GateError("no impl round since the current gate opened; record the review with `review record` first")
+    for n, evidence in sorted(active.items()):
+        where = f"impl round {n}"
+        if "verdict" in evidence and "record" not in evidence:
+            raise GateError(f"{where} was recorded by the old verdict writer; finish it with the pre-cutover flow-gate "
+                            "(`verdict note` from a revision before the review-record cutover) in its own checkout")
+        if "record" not in evidence:
+            if "marker" in evidence:
+                raise GateError(f"{where} has a round marker without its record: hand-made damage, "
+                                "since `review record` writes both in one attach")
+            raise GateError(f"{where} has only a review note; record the review with `review record`")
+        if "note" not in evidence:
+            raise GateError(f"{where} has a record without its review note: hand-made damage, "
+                            "since `review record` writes both in one attach")
+    return sorted(active)
+
+
+def gate_finding(n: int, finding: dict) -> str:
+    """A finding's gate text from its latest disposition, after the human's authority is checked."""
+    fid, outcome = finding["id"], finding["outcome"]
+    where = f"impl round {n}"
+    if outcome is None:
+        raise GateError(f"{where}: {fid} has no disposition; record one with `review decide`")
+    if finding["kind"] == "decision" and finding["decision"]["decider"] == "user":
+        authority = finding["authority"]
+        if authority["kind"] != "human":
+            raise GateError(f"{where}: {fid} needs the user's decision, a human decision event recorded with "
+                            "`review decide`; a proposal or an adopted revision is not one")
+        if "choice" in outcome and outcome["choice"] != authority["choice"]:
+            raise GateError(f"{where}: {fid}'s latest disposition names choice {outcome['choice']}, "
+                            f"but the human chose {authority['choice']}")
+    text = GATE_TEXT.get((finding["severity"], outcome["outcome"]))
+    if text is None:
+        allowed = "addressed" if finding["severity"] != "minor" else "addressed, or deferred to an open owner"
+        raise GateError(f"{where}: {fid} is {finding['severity']} and {outcome['outcome']}; the gate takes {allowed}")
+    owner = [outcome["owner"]] if outcome["outcome"] == "deferred" else []
+    title = " ".join(finding["title"].replace(",", " ").replace(";", " ").split())
+    return " ".join([text, *owner, f"{n}/{fid}", title])
+
+
+def cmd_verdict_note(task_id: str, checks: str) -> int:
+    if ";" in checks:
+        raise GateError("checks text cannot contain a semicolon; it separates the gate's fields")
+    if "\n" in checks or "\r" in checks:
+        raise GateError("checks text cannot contain a newline; a gate note is one line")
+    repo = repo_root()
+    try:
+        with review_dispatch.source(task_id) as (show, pin):
+            review_dispatch.require_unbound(show)
+            return write_verified(task_id, checks, repo, show, guarded=pin is not None)
+    except review_dispatch.DispatchError as e:
+        raise GateError(str(e)) from e
+
+
+def write_verified(task_id, checks, repo, show, *, guarded):
+    active = complete_rounds(show)
+    try:
+        histories = [decisions.finding_history(show, "impl", n) for n in active]
+    except ContractError as e:
+        raise GateError(f"{e}; nothing written") from e
+    texts = [gate_finding(history["round"], finding) for history in histories for finding in history["findings"]]
+    latest = histories[-1]
+    f = current_fingerprint(repo)
+    if latest["revision"]["tree"] != f:
+        raise GateError(f"impl round {latest['round']} reviewed tree {latest['revision']['tree']}, not the current "
+                        f"fingerprint {f}: the gate binds to the tree the reviewer read")
+    reviewer = latest["reviewer"]
+    label = reviewer["label"].split("@", 1)[0] + (f" session:{reviewer['session']}" if "session" in reviewer else "")
+    note = f"gate: verified tree:{f} — checks: {checks}; review: {', '.join(texts) or 'none'}; reviewer: {label}"
+    code, line = check_note(note)
+    if code != 0:
+        raise GateError(f"bundle note fails check ({line}): {note}")
+    if guarded:
+        try:
+            state, revisions = flow_state.evaluated(show)
+            if problems := state["write_inputs"]["child_closure_problems"]:
+                raise GateError("cannot verify the parent: " + "; ".join(problems))
+            task_records.append_note(task_id, note, revisions=revisions)
+        except task_records.TasksError as error:
+            review_dispatch.refuse_revision_conflict(error, task_id)
+            raise
+    else:
+        write_bundle(task_id, [note], checked=True)
+    print(f"verified tree:{f}")
+    return 0
+
+
+def dispatch(argv: list[str]) -> int:
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    cmd, rest = argv[0], argv[1:]
+    if cmd == "ask":
+        artifact, rest = _opt(rest, "--artifact", None)
+        days, rest = _opt(rest, "--expires-days", "7")
+        if len(rest) != 2 or not artifact:
+            raise Usage("ask <id> designed|planned --artifact <path> [--expires-days N]")
+        return cmd_ask(rest[0], rest[1], artifact, int(days))
+    if cmd == "wait":
+        minutes, rest = _opt(rest, "--minutes", "5")
+        interval, rest = _opt(rest, "--interval", "10")
+        if len(rest) != 1:
+            raise Usage("wait <qid> [--minutes M] [--interval S]")
+        return cmd_wait(rest[0], float(minutes), float(interval))
+    if cmd == "answer":
+        reason, rest = _opt(rest, "--reason", "")
+        if len(rest) != 2:
+            raise Usage("answer <qid> accept|request-changes [--reason <text>]")
+        return cmd_answer(rest[0], rest[1], reason)
+    if cmd == "withdraw":
+        if len(rest) != 1:
+            raise Usage("withdraw <qid>")
+        return cmd_withdraw(rest[0])
+    if cmd == "take":
+        if len(rest) != 2:
+            raise Usage("take <id> <qid>")
+        return cmd_take(rest[0], rest[1])
+    if cmd == "verdict":
+        checks, rest = _opt(rest, "--checks", None)
+        if rest[:1] != ["note"] or len(rest) != 2 or not checks:
+            raise Usage("verdict note <id> --checks <text> (reviews are recorded with `review record`)")
+        return cmd_verdict_note(rest[1], checks)
+    raise Usage("flow-gate ask|wait|answer|withdraw|take|verdict …")
+
+
+def main(argv: list[str]) -> int:
+    try:
+        return dispatch(argv)
+    except Usage as e:
+        print(f"flow-gate: usage: {e}", file=sys.stderr)
+        return 2
+    except GateError as e:
+        print(f"flow-gate: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

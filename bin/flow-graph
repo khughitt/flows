@@ -1,0 +1,1388 @@
+#!/usr/bin/env python3
+"""The flow graph: check flow/graph.json against flow-state and step sidecars, and render it.
+
+flow-graph check [--graph PATH]                    exit 0 and "ok" when the file agrees with the
+                                                   derivation, step markers, sidecars, and machine
+                                                   invariants; exit 1 with one problem per line
+flow-graph render [--graph PATH] [--path direct|planned]   print flow/graph.md's content (Mermaid)
+flow-graph refresh-steps [--graph PATH]            append active prose/contract hashes to flow/steps/*.json
+flow-graph check-receipt <path>                    validate a stochastic-receipt JSON file
+flow-graph record-retro [--graph PATH] --entry PATH|- (--helped|--hurt) --assessor LABEL
+           [--step ID] [--session HARNESS:ID ... --observed TEXT]
+                                                   record one `retros --json` entry on its step's
+                                                   sidecar: --helped appends an effectiveness
+                                                   observation, --hurt an incident; prints the id
+flow-graph run-probe --task ID --base SHA --head-tree SHA --output PATH [--k N] [--timeout-s S] [--cwd DIR] [--disposition TEXT] [--no-git-diff] [--file REL ...] -- CMD [ARG ...]
+
+
+Exit codes: 0 ok, 1 problems or error, 2 usage.
+Contract: docs/flow-machine.md#graph-record.
+"""
+
+from __future__ import annotations
+
+import ast
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import jsonschema
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+GRAPH = ROOT / "flow" / "graph.json"
+SCHEMAS = ROOT / "flow" / "schemas"
+SCHEMA = SCHEMAS / "graph.schema.json"
+STEP_SCHEMA = SCHEMAS / "step-record.schema.json"
+RECEIPT_SCHEMA = SCHEMAS / "stochastic-receipt.schema.json"
+DIRECT = ["captured", "scoped", "implementing", "verified", "closed"]
+
+PLANNED = ["captured", "scoped", "designed", "planned", "implementing", "verified", "closed"]
+HUMAN = [("scoped", "designed"), ("designed", "planned")]
+REVIEWER = [("implementing", "verified", "document:review-record")]
+
+MARKER_BEGIN_RE = re.compile(r"^<!-- step:([a-z]+) (atom:[0-9a-f]{32}) begin -->$")
+MARKER_END_RE = re.compile(r"^<!-- step:([a-z]+) (atom:[0-9a-f]{32}) end -->$")
+MARKER_CANDIDATE_RE = re.compile(r"^<!--\s*step:")
+FENCE_RE = re.compile(r"^\s*(```+|~~~+)")
+
+
+def load_flow_state():
+    script = HERE / "flow-state"
+    spec = importlib.util.spec_from_loader("flow_state", loader=None)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["flow_state"] = mod
+    exec(compile(script.read_text(), str(script), "exec"), mod.__dict__)
+    return mod
+
+
+def chain(edges: list[dict], path: str) -> list[str] | None:
+    """The steps a path visits from captured, or None when its edges are not one simple chain."""
+    nxt: dict[str, str] = {}
+    for e in edges:
+        if path in e["paths"]:
+            if e["from"] in nxt:
+                return None
+            nxt[e["from"]] = e["to"]
+    out = ["captured"]
+    while out[-1] in nxt:
+        step = nxt[out[-1]]
+        if step in out:
+            return None
+        out.append(step)
+    return out if len(nxt) == len(out) - 1 else None
+
+
+def is_noted(record) -> bool:
+    return isinstance(record, dict) and "note" in record
+
+
+def scan_step_markers(text: str) -> tuple[dict[str, dict], list[str]]:
+    """Scan Markdown text for paired <!-- step:<id> atom:<32 hex> begin/end --> markers outside code fences."""
+    markers: dict[str, dict] = {}
+    errors: list[str] = []
+    fence_char: str | None = None
+    fence_len = 0
+    open_step: str | None = None
+    open_atom: str | None = None
+    buf: list[str] = []
+
+    for lineno, raw_line in enumerate(text.splitlines(keepends=True), start=1):
+        stripped = raw_line.rstrip("\r\n")
+        m_fence = FENCE_RE.match(stripped)
+        if m_fence:
+            token = m_fence.group(1)
+            if fence_char is None:
+                fence_char = token[0]
+                fence_len = len(token)
+            elif token[0] == fence_char and len(token) >= fence_len and stripped.strip() == token:
+                fence_char = None
+                fence_len = 0
+
+        if fence_char is None:
+            m_begin = MARKER_BEGIN_RE.match(stripped)
+            m_end = MARKER_END_RE.match(stripped)
+            if m_begin:
+                step_id, atom_id = m_begin.group(1), m_begin.group(2)
+                if open_step is not None:
+                    errors.append(f"line {lineno}: nested step marker for step:{step_id} inside unclosed step:{open_step}")
+                elif step_id in markers:
+                    errors.append(f"line {lineno}: duplicate step marker for step:{step_id}")
+                else:
+                    open_step = step_id
+                    open_atom = atom_id
+                    buf = []
+                continue
+            if m_end:
+                step_id, atom_id = m_end.group(1), m_end.group(2)
+                if open_step is None:
+                    errors.append(f"line {lineno}: unexpected end marker for step:{step_id} with no open marker")
+                elif step_id != open_step or atom_id != open_atom:
+                    errors.append(
+                        f"line {lineno}: end marker (step:{step_id}, {atom_id}) does not match open marker (step:{open_step}, {open_atom})"
+                    )
+                    open_step = None
+                    open_atom = None
+                    buf = []
+                else:
+                    block_text = "".join(buf)
+                    markers[step_id] = {
+                        "atom_id": atom_id,
+                        "text": block_text,
+                        "sha256": hashlib.sha256(block_text.encode("utf-8")).hexdigest(),
+                    }
+                    open_step = None
+                    open_atom = None
+                    buf = []
+                continue
+            if MARKER_CANDIDATE_RE.match(stripped):
+                errors.append(f"line {lineno}: malformed step marker: {stripped!r}")
+                continue
+
+        if open_step is not None:
+            buf.append(raw_line)
+
+    if open_step is not None:
+        errors.append(f"unclosed step marker for step:{open_step}")
+
+    return markers, errors
+
+
+def contract_sha256(graph: dict, step_id: str) -> str:
+    """Compute canonical UTF-8 SHA-256 of a step object and its outgoing edges/back_edges."""
+    step_obj = next(s for s in graph["steps"] if s["id"] == step_id)
+    payload = {
+        "step": step_obj,
+        "edges": [e for e in graph["edges"] if e["from"] == step_id],
+        "back_edges": [b for b in graph["back_edges"] if b["from"] == step_id],
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _check_subject(
+    subj: dict,
+    owner_label: str,
+    atom_id: str,
+    revisions: list[dict],
+    source_ids: set[str],
+    out: list[str],
+) -> None:
+    if subj.get("id") != atom_id:
+        out.append(f"{owner_label}: subject id {subj.get('id')!r} != step atom_id {atom_id!r}")
+    p_hash = subj.get("prose_sha256")
+    c_hash = subj.get("contract_sha256")
+    if p_hash is not None or c_hash is not None:
+        matched = any(
+            (p_hash is None or r["prose_sha256"] == p_hash)
+            and (c_hash is None or r["contract_sha256"] == c_hash)
+            for r in revisions
+        )
+        if not matched:
+            out.append(
+                f"{owner_label}: subject references non-retained revision (prose_sha256={p_hash}, contract_sha256={c_hash})"
+            )
+    if subj.get("binding") == "historical-excerpt":
+        src = subj.get("source")
+        if src not in source_ids:
+            out.append(f"{owner_label}: historical-excerpt unknown source {src!r}")
+
+
+def check_step_sidecar(
+    sidecar: dict,
+    step: dict,
+    prose_sha256: str,
+    exp_contract_sha256: str,
+    step_schema: dict,
+) -> list[str]:
+    out: list[str] = []
+    sid = step["id"]
+    try:
+        jsonschema.validate(sidecar, step_schema)
+    except jsonschema.ValidationError as e:
+        return [f"step {sid} sidecar schema: {e.message}"]
+
+    if sidecar["id"] != step["atom_id"]:
+        out.append(f"step {sid} sidecar id {sidecar['id']!r} != step atom_id {step['atom_id']!r}")
+    if sidecar["step_id"] != sid:
+        out.append(f"step {sid} sidecar step_id {sidecar['step_id']!r} != {sid!r}")
+
+    revs = sidecar["revisions"]
+    active = revs[-1]
+    if active["prose_sha256"] != prose_sha256:
+        out.append(
+            f"step {sid} sidecar active prose_sha256 {active['prose_sha256']} != marker prose_sha256 {prose_sha256}"
+        )
+    if active["contract_sha256"] != exp_contract_sha256:
+        out.append(
+            f"step {sid} sidecar active contract_sha256 {active['contract_sha256']} != graph contract_sha256 {exp_contract_sha256}"
+        )
+
+    source_ids: set[str] = set()
+    for src in sidecar["sources"]:
+        if src["id"] in source_ids:
+            out.append(f"step {sid} sidecar duplicate source id {src['id']!r}")
+        source_ids.add(src["id"])
+        for loc in (src.get("locator"), src.get("preservation")):
+            if isinstance(loc, dict) and isinstance(loc.get("path"), str) and loc["path"].startswith("/"):
+                out.append(f"step {sid} sidecar source {src['id']!r} uses absolute path {loc['path']!r}")
+
+    search_ids = {s["id"] for s in sidecar["searches"]}
+
+    for src_ref in sidecar["purpose"]["sources"]:
+        if src_ref not in source_ids:
+            out.append(f"step {sid} sidecar purpose references unknown source {src_ref!r}")
+
+    for evt in sidecar["events"]:
+        _check_subject(evt["subject"], f"step {sid} event {evt['id']}", step["atom_id"], revs, source_ids, out)
+        for src_ref in evt["evidence"]:
+            if src_ref not in source_ids:
+                out.append(f"step {sid} event {evt['id']} references unknown source {src_ref!r}")
+        for srch_ref in evt["searches"]:
+            if srch_ref not in search_ids:
+                out.append(f"step {sid} event {evt['id']} references unknown search {srch_ref!r}")
+        adoption = evt["claim"]["adoption"]
+        for src_ref in adoption["evidence"]:
+            if src_ref not in source_ids:
+                out.append(f"step {sid} event {evt['id']} adoption references unknown source {src_ref!r}")
+        if isinstance(adoption.get("target"), dict) and adoption["target"].get("binding") == "revision":
+            _check_subject(
+                adoption["target"],
+                f"step {sid} event {evt['id']} adoption.target",
+                step["atom_id"],
+                revs,
+                source_ids,
+                out,
+            )
+        for eq in evt["claim"]["evidence_quality"]:
+            if eq["source"] not in source_ids:
+                out.append(f"step {sid} event {evt['id']} evidence_quality references unknown source {eq['source']!r}")
+
+    for inc in sidecar["incidents"]:
+        _check_subject(inc["subject"], f"step {sid} incident {inc['id']}", step["atom_id"], revs, source_ids, out)
+        for src_ref in inc["evidence"]:
+            if src_ref not in source_ids:
+                out.append(f"step {sid} incident {inc['id']} references unknown source {src_ref!r}")
+
+    for asmt in sidecar["assessments"]:
+        _check_subject(asmt["subject"], f"step {sid} assessment {asmt['id']}", step["atom_id"], revs, source_ids, out)
+        for src_ref in asmt["evidence"]:
+            if src_ref not in source_ids:
+                out.append(f"step {sid} assessment {asmt['id']} references unknown source {src_ref!r}")
+        if asmt["kind"] == "approval":
+            tgt = asmt["result"]["target"]
+            if isinstance(tgt, dict) and tgt.get("binding") == "revision":
+                _check_subject(
+                    tgt,
+                    f"step {sid} assessment {asmt['id']} result.target",
+                    step["atom_id"],
+                    revs,
+                    source_ids,
+                    out,
+                )
+        elif asmt["kind"] == "effectiveness":
+            res = asmt["result"]
+            if not res["outcome"].startswith("unknown") and not res["cases"]:
+                out.append(f"step {sid} assessment {asmt['id']} has empty cases for non-unknown outcome")
+
+    return out
+
+
+def refresh_steps(graph_path: Path = GRAPH, root: Path = ROOT) -> None:
+    """Append a new active (prose_sha256, contract_sha256) revision to flow/steps/<id>.json when changed."""
+    graph = json.loads(graph_path.read_text())
+    marker_cache: dict[str, dict[str, dict]] = {}
+    for s in graph["steps"]:
+        rel_file = s["prose_ref"]["file"]
+        if rel_file not in marker_cache:
+            skill_path = root / rel_file
+            markers, errs = scan_step_markers(skill_path.read_text())
+            if errs:
+                raise ValueError(f"{rel_file}: {'; '.join(errs)}")
+            marker_cache[rel_file] = markers
+        markers = marker_cache[rel_file]
+        sid = s["id"]
+        if sid not in markers:
+            raise ValueError(f"{rel_file}: missing marker step:{sid}")
+        p_sha = markers[sid]["sha256"]
+        c_sha = contract_sha256(graph, sid)
+        sidecar_path = root / "flow" / "steps" / f"{sid}.json"
+        sidecar = json.loads(sidecar_path.read_text())
+        last = sidecar["revisions"][-1]
+        if last["prose_sha256"] == p_sha and last["contract_sha256"] == c_sha:
+            continue
+        prose_loc = (
+            dict(last["prose_locator"])
+            if isinstance(last.get("prose_locator"), dict)
+            else {
+                "kind": "git",
+                "owner": "flows",
+                "path": rel_file,
+                "revision": None,
+                "reference": f"{s['prose_ref']['marker']} marker block",
+            }
+        )
+        prose_loc["path"] = rel_file
+        prose_loc["revision"] = None
+        contract_loc = (
+            dict(last["contract_locator"])
+            if isinstance(last.get("contract_locator"), dict)
+            else {
+                "kind": "git",
+                "owner": "flows",
+                "path": "flow/graph.json",
+                "revision": None,
+                "reference": f"steps[id={sid}] and outgoing edges",
+            }
+        )
+        contract_loc["revision"] = None
+        sidecar["revisions"].append(
+            {
+                "prose_sha256": p_sha,
+                "contract_sha256": c_sha,
+                "prose_locator": prose_loc,
+                "contract_locator": contract_loc,
+            }
+        )
+        sidecar_path.write_text(json.dumps(sidecar, indent=2, ensure_ascii=False) + "\n")
+
+
+SELF_REPORT_LIMIT = "self-report only; session transcript not yet cross-checked"
+UNBOUND_REVISION_LIMIT = "the retro note does not record which step revision was in effect"
+
+
+SESSION_RE = re.compile(r"^[a-z][a-z0-9-]*:\S+$")
+ENTRY_FIELDS = ("project", "task", "at", "text")
+_RETROS = None
+
+
+def load_retros():
+    """bin/retros as a module, loaded once: it owns the `[<step>]` tag grammar."""
+    global _RETROS
+    if _RETROS is None:
+        script = HERE / "retros"
+        spec = importlib.util.spec_from_loader("retros", loader=None)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["retros"] = mod  # its dataclass resolves annotations through sys.modules
+        exec(compile(script.read_text(), str(script), "exec"), mod.__dict__)
+        _RETROS = mod
+    return _RETROS
+
+
+def _step_check(graph: dict, step: dict, sidecar: dict, root: Path) -> list[str]:
+    """check_step_sidecar against the step's current marker and contract hashes."""
+    rel_file = step["prose_ref"]["file"]
+    markers, errs = scan_step_markers((root / rel_file).read_text())
+    if errs:
+        return [f"{rel_file}: {e}" for e in errs]
+    if step["id"] not in markers:
+        return [f"{rel_file}: missing marker step:{step['id']}"]
+    step_schema = json.loads((root / "flow" / "schemas" / "step-record.schema.json").read_text())
+    return check_step_sidecar(sidecar, step, markers[step["id"]]["sha256"], contract_sha256(graph, step["id"]), step_schema)
+
+
+def record_retro(
+    entry: dict,
+    outcome: str,
+    assessor: str,
+    *,
+    step: str | None = None,
+    sessions: list[str] = (),
+    observed: str | None = None,
+    graph_path: Path = GRAPH,
+    root: Path = ROOT,
+    now: str | None = None,
+) -> str:
+    """Append one curated retro to flow/steps/<step>.json and return the id it recorded.
+
+    `entry` is one item of `retros --json`. `helped` appends an effectiveness assessment
+    (result.mode "observation"), `hurt` an incident (docs/flow-machine.md#graph-record).
+    An assessment without `sessions` and `observed` is a self-report and says so in its
+    limitations; an incident has no limitations field, so it needs a cross-checked
+    session. Refuses (ValueError) before writing anything. Runs on one sidecar are not
+    concurrent-safe: one curator records at a time.
+    """
+    if not isinstance(entry, dict) or not all(isinstance(entry.get(f), str) and entry[f] for f in ENTRY_FIELDS):
+        raise ValueError("expected one retros --json entry: an object with string project, task, at and text")
+    if outcome not in ("helped", "hurt"):
+        raise ValueError(f"outcome must be helped or hurt, not {outcome!r}")
+    if bool(sessions) != bool(observed):
+        raise ValueError("--session and --observed go together: name the transcript and what it showed")
+    if outcome == "hurt" and not sessions:
+        raise ValueError("--hurt needs --session and --observed: an incident records a cross-checked transcript")
+    bad = [s for s in sessions if not SESSION_RE.fullmatch(s)]
+    if bad:
+        raise ValueError(f"session keys are <harness>:<id>, not {', '.join(map(repr, bad))}")
+    text = entry["text"]
+    tagged = load_retros().retro_step(text)
+    if tagged is not None and step is not None and tagged != step:
+        raise ValueError(f"retro is tagged [{tagged}] but --step is {step}")
+    sid = tagged or step
+    if sid is None:
+        raise ValueError("retro has no [<step>] tag; attribute it with --step")
+    graph = json.loads(graph_path.read_text())
+    step_obj = next((s for s in graph["steps"] if s["id"] == sid), None)
+    if step_obj is None:
+        raise ValueError(f"{sid!r} is not a step in {graph_path}")
+    path = root / "flow" / "steps" / f"{sid}.json"
+    sidecar = json.loads(path.read_text())
+    found = _step_check(graph, step_obj, sidecar, root)
+    if found:
+        raise ValueError("sidecar fails check before recording: " + "; ".join(found))
+
+    now = now or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    text_sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    key = f"retro-{entry['task']}-{hashlib.sha256((entry['at'] + text).encode('utf-8')).hexdigest()[:12]}"
+    rid = f"{'asmt' if outcome == 'helped' else 'inc'}:{key}"
+    for other in sorted((root / "flow" / "steps").glob("*.json")):
+        doc = sidecar if other == path else json.loads(other.read_text())
+        recorded = {a["id"] for a in doc["assessments"]} | {i["id"] for i in doc["incidents"]}
+        if {f"asmt:{key}", f"inc:{key}"} & recorded:
+            raise ValueError(f"retro {entry['task']} at {entry['at']} already recorded on {other.name}")
+
+    new_sources = [{
+        "id": f"src:{key}",
+        "locator": {"kind": "git", "owner": entry["project"], "path": None, "revision": None,
+                    "reference": f"retro: note on {entry['task']} at {entry['at']}"},
+        "source_time": entry["at"], "inspected_at": now, "access": "available",
+        "representation": "excerpt", "sha256": text_sha, "preservation": None,
+        "raw_sha256": None, "transformation": None,
+    }]
+    for session in sessions:
+        new_sources.append({
+            "id": f"src:session-{session}",
+            "locator": {"kind": "session", "owner": session.split(":", 1)[0], "path": None,
+                        "revision": None, "reference": session},
+            "source_time": None, "inspected_at": now, "access": "available",
+            "representation": "raw", "sha256": None, "preservation": None,
+            "raw_sha256": None, "transformation": None,
+        })
+    known = {s["id"]: s for s in sidecar["sources"]}
+    for src in new_sources:
+        if src["id"] not in known:
+            sidecar["sources"].append(src)
+            known[src["id"]] = src
+        elif known[src["id"]]["locator"] != src["locator"]:
+            raise ValueError(f"source {src['id']} on {path.name} names a different locator")
+    evidence = [s["id"] for s in new_sources]
+    subject = {"binding": "revision", "id": step_obj["atom_id"], "prose_sha256": None, "contract_sha256": None}
+
+    if outcome == "hurt":
+        sidecar["incidents"].append({
+            "id": rid, "subject": subject, "status": "recorded",
+            "rationale": observed, "evidence": evidence,
+        })
+    else:
+        limits = [UNBOUND_REVISION_LIMIT] + ([] if sessions else [SELF_REPORT_LIMIT])
+        harnesses = sorted({s.split(":", 1)[0] for s in sessions})
+        if len(harnesses) == 1:
+            harness = {"name": harnesses[0], "version": None, "reason": None}
+        else:
+            reason = "sessions from more than one harness" if harnesses else "no session was cross-checked"
+            harness = {"name": None, "version": None, "reason": reason}
+        sidecar["assessments"].append({
+            "schema": 1, "id": rid, "kind": "effectiveness", "subject": subject,
+            "question": f"Does the strategy in this step-tagged retro help at step {sid}?",
+            "assessor": {"label": assessor, "session": None},
+            "recorded_at": now, "evidence": evidence,
+            "context": {
+                "name": "retro-curation",
+                "model": {"value": None, "reason": "a retro note does not record the model"},
+                "harness": harness,
+                "instructions": [], "environment": {},
+            },
+            "instruction_dependencies": {"items": [], "rationale": None},
+            "result": {
+                "mode": "observation",
+                "procedure": "retro curation: a step-tagged retro read through retros --json"
+                             + (", its session transcript cross-checked" if sessions else ""),
+                "cases": [{
+                    "id": f"case:{key}", "inputs": {"retro_text": text_sha},
+                    "observations": observed or text, "count": None, "unit": None,
+                    "selected_at": now, "executed_at": entry["at"], "intervention": text,
+                }],
+                "comparator": None,
+                "outcome": "helped (session-verified)" if sessions else "helped (self-reported)",
+                "limitations": limits,
+            },
+            "limitations": limits, "supersedes": [],
+        })
+
+    found = _step_check(graph, step_obj, sidecar, root)
+    if found:
+        raise ValueError("recorded sidecar would fail check: " + "; ".join(found))
+    mode = path.stat().st_mode & 0o777
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, prefix=f".{path.name}.", delete=False) as tmp:
+        try:
+            tmp.write(json.dumps(sidecar, indent=2, ensure_ascii=False) + "\n")
+            tmp.close()
+            os.chmod(tmp.name, mode)
+            os.replace(tmp.name, path)
+        except BaseException:
+            os.unlink(tmp.name)
+            raise
+    return rid
+
+
+def _record_retro_cli(rest: list[str]) -> int:
+    usage = ("flow-graph: usage: flow-graph record-retro [--graph PATH] --entry PATH|- (--helped|--hurt) "
+             "--assessor LABEL [--step ID] [--session HARNESS:ID ... --observed TEXT]")
+    opts: dict = {"graph": GRAPH, "entry": None, "outcome": None, "assessor": None,
+                  "step": None, "sessions": [], "observed": None}
+    while rest:
+        flag = rest.pop(0)
+        if flag in ("--helped", "--hurt"):
+            if opts["outcome"] is not None:
+                print(f"{usage}\nflow-graph: give one of --helped or --hurt", file=sys.stderr)
+                return 2
+            opts["outcome"] = flag[2:]
+        elif flag in ("--graph", "--entry", "--assessor", "--step", "--session", "--observed") and rest:
+            value = rest.pop(0)
+            if flag == "--session":
+                opts["sessions"].append(value)
+            else:
+                opts[flag[2:]] = Path(value) if flag == "--graph" else value
+        else:
+            print(f"{usage}\nflow-graph: unexpected {flag}", file=sys.stderr)
+            return 2
+    missing = [f for f, k in (("--entry", "entry"), ("--helped|--hurt", "outcome"), ("--assessor", "assessor"))
+               if opts[k] is None]
+    if missing:
+        print(f"{usage}\nflow-graph: missing {', '.join(missing)}", file=sys.stderr)
+        return 2
+    try:
+        raw = sys.stdin.read() if opts["entry"] == "-" else Path(opts["entry"]).read_text()
+        entry = json.loads(raw)
+        graph_path = Path(opts["graph"]).resolve()
+        rid = record_retro(entry, opts["outcome"], opts["assessor"], step=opts["step"],
+                           sessions=opts["sessions"], observed=opts["observed"],
+                           graph_path=graph_path, root=graph_path.parent.parent)
+    except (OSError, ValueError, KeyError) as e:
+        print(f"flow-graph: {e}", file=sys.stderr)
+        return 1
+    print(rid)
+    return 0
+
+
+def rank_candidates_sha256(seed: str, ordered_candidates: list[str], requested_k: int) -> list[str]:
+    """Deterministic version-independent sha256_ranking_v1 candidate selection."""
+    effective_k = min(requested_k, len(ordered_candidates))
+    ranked = sorted(
+        enumerate(ordered_candidates),
+        key=lambda ic: (hashlib.sha256(f"{seed}:{ic[0]}:{ic[1]}".encode("utf-8")).hexdigest(), ic[0]),
+    )
+    return [c for _, c in ranked[:effective_k]]
+
+
+def check_stochastic_receipt(doc: dict, root: Path = ROOT) -> list[str]:
+    """Validate a stochastic-receipt document against schema, digest, ranking, and gate-blocking rules."""
+    out: list[str] = []
+    schema_path = root / "flow" / "schemas" / "stochastic-receipt.schema.json"
+    if not schema_path.is_file():
+        return ["missing flow/schemas/stochastic-receipt.schema.json"]
+    try:
+        jsonschema.validate(doc, json.loads(schema_path.read_text()))
+    except jsonschema.ValidationError as e:
+        return [f"schema: {e.message}"]
+
+    pool = doc["pool"]
+    if pool["kind"] == "live_corpus_records" and doc["corpus_basis"] is None:
+        out.append("pool.kind 'live_corpus_records' requires non-null corpus_basis")
+
+    candidates = pool["ordered_candidates"]
+    req_k = doc["budget"]["requested_k"]
+    if doc["selection"]["requested_k"] != req_k:
+        out.append("selection.requested_k != budget.requested_k")
+
+    if pool["ordered_candidates_ref"] is None:
+        exp_pool_sha = hashlib.sha256(
+            json.dumps(candidates, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
+        if pool["pool_sha256"] != exp_pool_sha:
+            out.append(f"pool_sha256 {pool['pool_sha256']} != expected {exp_pool_sha}")
+        exp_eff_k = min(req_k, len(candidates))
+        if doc["budget"]["effective_k"] != exp_eff_k or doc["selection"]["effective_k"] != exp_eff_k:
+            out.append(f"effective_k mismatch: expected {exp_eff_k}")
+        if len(candidates) == 0 and doc["status"] != "not-applicable":
+            out.append("empty candidate pool requires status 'not-applicable'")
+
+    exp_seed = f"{doc['task']}:{doc['head_tree']}:{pool['pool_sha256']}"
+    if doc["selection"]["seed"] != exp_seed:
+        out.append(f"selection.seed {doc['selection']['seed']!r} != expected {exp_seed!r}")
+
+    if pool["ordered_candidates_ref"] is None:
+        exp_chosen = rank_candidates_sha256(doc["selection"]["seed"], candidates, req_k)
+        if doc["chosen"] != exp_chosen:
+            out.append(f"chosen {doc['chosen']} != sha256_ranking_v1 expected {exp_chosen}")
+
+    outcome_ids = [o["id"] for o in doc["outcomes"]]
+    if outcome_ids != doc["chosen"]:
+        out.append(f"outcomes ids {outcome_ids} != chosen {doc['chosen']}")
+
+    has_incomplete = False
+    for o in doc["outcomes"]:
+        res = o["result"]
+        if res == "survived_behavior_change":
+            if not (isinstance(o.get("counterexample"), str) and o["counterexample"].strip()):
+                out.append(f"outcome {o['id']!r}: survived_behavior_change requires non-empty counterexample")
+            out.append(f"outcome {o['id']!r}: survived_behavior_change blocks gate: verified")
+        elif res in ("equivalent_or_redundant", "invalid_mutant"):
+            if not (isinstance(o.get("rationale"), str) and o["rationale"].strip()):
+                out.append(f"outcome {o['id']!r}: {res} requires non-empty rationale")
+        elif res in ("timeout", "infra_error"):
+            has_incomplete = True
+
+    if has_incomplete and doc["status"] != "incomplete":
+        out.append("timeout or infra_error outcome requires status 'incomplete'")
+    if doc["status"] == "incomplete":
+        disp = doc.get("disposition")
+        if not (isinstance(disp, str) and re.match(r"^(retried_narrower|deferred_with_reason):\s*\S+", disp)):
+            out.append("incomplete receipt requires disposition matching '^(retried_narrower|deferred_with_reason): .+'")
+
+    return out
+
+
+HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.M)
+
+
+def parse_unified_diff_added_lines(diff_text: str) -> set[int]:
+    """Return 1-based line numbers added or modified in the new file from a unified -U0 diff."""
+    added: set[int] = set()
+    for m in HUNK_RE.finditer(diff_text):
+        start = int(m.group(1))
+        count = int(m.group(2)) if m.group(2) is not None else 1
+        added.update(range(start, start + count))
+    return added
+
+
+def _changed_lines_for_file(rel: str, root: Path, base_commit: str | None, *, diff_scope: bool = True) -> set[int] | None:
+    if not diff_scope or not base_commit:
+        return None
+    r_rev = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", f"{base_commit}^{{commit}}"],
+        cwd=root,
+        text=True,
+        capture_output=True,
+    )
+    if r_rev.returncode != 0:
+        raise ValueError(f"git diff failed: cannot verify base_commit {base_commit!r} in {root}")
+    r = subprocess.run(
+        ["git", "diff", "-U0", base_commit, "--", rel],
+        cwd=root,
+        text=True,
+        capture_output=True,
+    )
+    if r.returncode != 0:
+        raise ValueError(f"git diff failed for {rel} against {base_commit!r}: {r.stderr.strip()}")
+    return parse_unified_diff_added_lines(r.stdout)
+
+
+def enumerate_guard_mutations(
+    files: list[str | Path],
+    root: Path = ROOT,
+    base_commit: str | None = None,
+    *,
+    diff_scope: bool = True,
+) -> list[dict]:
+    """Enumerate single-line Python AST if/elif guard mutations across target files in deterministic order."""
+    rel_paths = sorted({Path(f).as_posix() if not Path(f).is_absolute() else Path(f).relative_to(root).as_posix() for f in files})
+    candidates: list[dict] = []
+    seen_ids: set[str] = set()
+
+    for rel in rel_paths:
+        target = root / rel
+        if not target.is_file():
+            continue
+        changed_lines = _changed_lines_for_file(rel, root, base_commit, diff_scope=diff_scope)
+        try:
+            src = target.read_text(encoding="utf-8")
+            tree = ast.parse(src, filename=rel)
+        except (OSError, UnicodeDecodeError, SyntaxError):
+            continue
+
+        lines = src.splitlines(keepends=True)
+        if_nodes = [
+            n
+            for n in ast.walk(tree)
+            if isinstance(n, ast.If)
+            and not (isinstance(n.test, ast.Constant) and isinstance(n.test.value, bool))
+            and getattr(n.test, "lineno", None) == n.lineno
+            and getattr(n.test, "end_lineno", None) == n.lineno
+            and getattr(n.test, "col_offset", None) is not None
+            and getattr(n.test, "end_col_offset", None) is not None
+            and (changed_lines is None or n.lineno in changed_lines)
+        ]
+        if_nodes.sort(key=lambda n: (n.lineno, n.col_offset))
+
+        for node in if_nodes:
+            if not (1 <= node.lineno <= len(lines)):
+                continue
+            orig_line = lines[node.lineno - 1]
+            orig_bytes = orig_line.encode("utf-8")
+            start_b = node.test.col_offset
+            end_b = node.test.end_col_offset
+            if not (0 <= start_b < end_b <= len(orig_bytes)):
+                continue
+            mutated_bytes = orig_bytes[:start_b] + b"False" + orig_bytes[end_b:]
+            mutated_line = mutated_bytes.decode("utf-8")
+            if mutated_line == orig_line:
+                continue
+            cond_str = ast.unparse(node.test)
+            cid = f"{rel}:{node.lineno}:{cond_str}"
+            if cid in seen_ids:
+                continue
+            seen_ids.add(cid)
+            candidates.append(
+                {
+                    "id": cid,
+                    "file": rel,
+                    "lineno": node.lineno,
+                    "location": f"{rel}:{node.lineno}",
+                    "mutation": {"before": orig_line.strip(), "after": mutated_line.strip()},
+                    "mutated_line": mutated_line,
+                }
+            )
+
+    return candidates
+
+
+def _extract_failing_check(output: str, fallback: str) -> str:
+    m_pytest = re.search(r"^FAILED\s+\S+::(\S+)", output, re.M)
+    if m_pytest:
+        return m_pytest.group(1)
+    m_fail = re.search(r"FAIL:\s*(\S+)", output)
+    if m_fail:
+        return m_fail.group(1)
+    return fallback
+
+
+def _is_infra_failure(rc: int, output: str) -> bool:
+    if rc < 0 or rc in (3, 4, 5, 126, 127):
+        return True
+    if rc == 2 and not re.search(r"(^FAILED\s+\S+::|FAIL:|AssertionError)", output, re.M):
+        return True
+    return False
+
+
+def _kill_and_reap_pg(proc: subprocess.Popen) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+    try:
+        proc.wait(timeout=1.0)
+    except Exception:
+        pass
+
+
+def _run_bounded_command(
+    command: list[str],
+    cwd: Path,
+    env: dict[str, str],
+    deadline: float,
+) -> tuple[int | None, str, str, float, bool]:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return None, "", "probe wall-time budget exhausted", 0.0, True
+    t0 = time.monotonic()
+    proc = subprocess.Popen(
+        command,
+        cwd=cwd,
+        env=env,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    timed_out = False
+    try:
+        stdout, stderr = proc.communicate(timeout=remaining)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        _kill_and_reap_pg(proc)
+        stdout, stderr = "", ""
+    finally:
+        _kill_and_reap_pg(proc)
+    elapsed = round(max(0.0, time.monotonic() - t0), 3)
+    return proc.returncode, stdout or "", stderr or "", elapsed, timed_out
+
+
+def _remap_command_for_sandbox(command: list[str], root_resolved: Path, sandbox_dir: Path) -> list[str]:
+    remapped: list[str] = []
+    for arg in command:
+        p = Path(arg)
+        if p.is_absolute():
+            try:
+                rel = p.resolve().relative_to(root_resolved)
+                remapped.append(str(sandbox_dir / rel))
+                continue
+            except ValueError:
+                pass
+        remapped.append(arg)
+    return remapped
+
+
+def run_probe(
+    *,
+    task: str,
+    base_commit: str,
+    head_tree: str,
+    files: list[str | Path],
+    command: list[str],
+    root: Path = ROOT,
+    cwd_label: str = ".",
+    requested_k: int = 3,
+    max_seconds: int = 60,
+    disposition: str | None = None,
+    diff_scope: bool = True,
+) -> dict:
+    """Run a bounded sha256_ranking_v1 guard-mutation probe in an isolated disposable copy."""
+    cands = enumerate_guard_mutations(files, root=root, base_commit=base_commit, diff_scope=diff_scope)
+    cand_by_id = {c["id"]: c for c in cands}
+    ordered_candidates = [c["id"] for c in cands]
+    pool_sha256 = hashlib.sha256(
+        json.dumps(ordered_candidates, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+    effective_k = min(requested_k, len(ordered_candidates))
+    seed = f"{task}:{head_tree}:{pool_sha256}"
+    chosen = rank_candidates_sha256(seed, ordered_candidates, requested_k) if effective_k > 0 else []
+    fallback_check = " ".join(command)
+
+    outcomes: list[dict] = []
+    has_incomplete = False
+    deadline = time.monotonic() + max_seconds
+
+    if effective_k > 0:
+        root_resolved = root.resolve()
+        with tempfile.TemporaryDirectory(prefix="flow-probe-") as tmp_dir_str:
+            tmp_dir = Path(tmp_dir_str)
+            sandbox_dir = tmp_dir / "tree"
+            pycache_dir = tmp_dir / "pycache"
+            pycache_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(
+                root_resolved,
+                sandbox_dir,
+                symlinks=True,
+                ignore=shutil.ignore_patterns(".git", ".worktrees", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"),
+            )
+            sandbox_cmd = _remap_command_for_sandbox(command, root_resolved, sandbox_dir)
+            sub_env = os.environ.copy()
+            sub_env["PYTHONDONTWRITEBYTECODE"] = "1"
+            sub_env["PYTHONPYCACHEPREFIX"] = str(pycache_dir)
+            existing_pp = sub_env.get("PYTHONPATH", "")
+            sub_env["PYTHONPATH"] = f"{sandbox_dir}{os.pathsep}{existing_pp}" if existing_pp else str(sandbox_dir)
+
+            try:
+                base_rc, base_out, base_err, base_elapsed, base_to = _run_bounded_command(
+                    sandbox_cmd, sandbox_dir, sub_env, deadline
+                )
+            except OSError as e:
+                base_rc, base_out, base_err, base_elapsed, base_to = 127, "", str(e), 0.0, False
+
+            if base_to:
+                has_incomplete = True
+                for cid in chosen:
+                    cand = cand_by_id[cid]
+                    outcomes.append(
+                        {
+                            "id": cid,
+                            "location": cand["location"],
+                            "mutation": cand["mutation"],
+                            "result": "timeout",
+                            "test_or_check": fallback_check,
+                            "exit_code": 124,
+                            "elapsed_s": base_elapsed,
+                            "rationale": "Unmutated baseline check timed out",
+                            "counterexample": None,
+                        }
+                    )
+            elif base_rc != 0:
+                has_incomplete = True
+                for cid in chosen:
+                    cand = cand_by_id[cid]
+                    outcomes.append(
+                        {
+                            "id": cid,
+                            "location": cand["location"],
+                            "mutation": cand["mutation"],
+                            "result": "infra_error",
+                            "test_or_check": fallback_check,
+                            "exit_code": base_rc if base_rc is not None else 127,
+                            "elapsed_s": base_elapsed,
+                            "rationale": f"Unmutated baseline check failed (exit {base_rc})",
+                            "counterexample": None,
+                        }
+                    )
+            else:
+                for cid in chosen:
+                    cand = cand_by_id[cid]
+                    target_path = sandbox_dir / cand["file"]
+                    orig_bytes = target_path.read_bytes()
+                    lines = orig_bytes.decode("utf-8").splitlines(keepends=True)
+                    lines[cand["lineno"] - 1] = cand["mutated_line"]
+                    mut_bytes = "".join(lines).encode("utf-8")
+
+                    try:
+                        target_path.write_bytes(mut_bytes)
+                        rc, out_str, err_str, elapsed, timed_out = _run_bounded_command(
+                            sandbox_cmd, sandbox_dir, sub_env, deadline
+                        )
+                        combined = out_str + "\n" + err_str
+                        if timed_out:
+                            has_incomplete = True
+                            outcomes.append(
+                                {
+                                    "id": cid,
+                                    "location": cand["location"],
+                                    "mutation": cand["mutation"],
+                                    "result": "timeout",
+                                    "test_or_check": fallback_check,
+                                    "exit_code": 124,
+                                    "elapsed_s": elapsed,
+                                    "rationale": None,
+                                    "counterexample": None,
+                                }
+                            )
+                        elif rc == 0:
+                            outcomes.append(
+                                {
+                                    "id": cid,
+                                    "location": cand["location"],
+                                    "mutation": cand["mutation"],
+                                    "result": "survived_behavior_change",
+                                    "test_or_check": fallback_check,
+                                    "exit_code": 0,
+                                    "elapsed_s": elapsed,
+                                    "rationale": None,
+                                    "counterexample": (
+                                        f"Guard mutation at {cand['location']} "
+                                        f"({cand['mutation']['before']} -> {cand['mutation']['after']}) exited 0 under {fallback_check}"
+                                    ),
+                                }
+                            )
+                        elif _is_infra_failure(rc if rc is not None else 127, combined):
+                            has_incomplete = True
+                            outcomes.append(
+                                {
+                                    "id": cid,
+                                    "location": cand["location"],
+                                    "mutation": cand["mutation"],
+                                    "result": "infra_error",
+                                    "test_or_check": fallback_check,
+                                    "exit_code": rc if rc is not None else 127,
+                                    "elapsed_s": elapsed,
+                                    "rationale": f"Check command failed with infrastructure exit {rc}",
+                                    "counterexample": None,
+                                }
+                            )
+                        else:
+                            outcomes.append(
+                                {
+                                    "id": cid,
+                                    "location": cand["location"],
+                                    "mutation": cand["mutation"],
+                                    "result": "killed",
+                                    "test_or_check": _extract_failing_check(combined, fallback_check),
+                                    "exit_code": rc if rc is not None else 1,
+                                    "elapsed_s": elapsed,
+                                    "rationale": None,
+                                    "counterexample": None,
+                                }
+                            )
+                    except OSError as e:
+                        has_incomplete = True
+                        outcomes.append(
+                            {
+                                "id": cid,
+                                "location": cand["location"],
+                                "mutation": cand["mutation"],
+                                "result": "infra_error",
+                                "test_or_check": fallback_check,
+                                "exit_code": 127,
+                                "elapsed_s": 0.0,
+                                "rationale": f"OSError running check: {e}",
+                                "counterexample": None,
+                            }
+                        )
+                    finally:
+                        target_path.write_bytes(orig_bytes)
+
+    if len(ordered_candidates) == 0:
+        status = "not-applicable"
+    elif has_incomplete:
+        status = "incomplete"
+    else:
+        status = "complete"
+
+    return {
+        "schema": 1,
+        "kind": "stochastic-receipt",
+        "task": task,
+        "step": "verified",
+        "base_commit": base_commit,
+        "head_tree": head_tree,
+        "corpus_basis": None,
+        "mechanism": "randomized_sample",
+        "pool": {
+            "kind": "guard_mutations",
+            "rule": "ast_if_guard_disable_v1: single-line Python AST if/elif guard condition replaced with False",
+            "ordered_candidates": ordered_candidates,
+            "ordered_candidates_ref": None,
+            "pool_sha256": pool_sha256,
+        },
+        "budget": {
+            "requested_k": requested_k,
+            "effective_k": effective_k,
+            "max_seconds": max_seconds,
+            "metered_cost_usd": 0.0,
+        },
+        "selection": {
+            "algorithm": "sha256_ranking_v1",
+            "seed": seed,
+            "requested_k": requested_k,
+            "effective_k": effective_k,
+        },
+        "command": list(command),
+        "environment": {"cwd": cwd_label},
+        "status": status,
+        "disposition": disposition if status == "incomplete" else None,
+        "chosen": chosen,
+        "outcomes": outcomes,
+    }
+
+
+def problems(graph: dict, fs, root: Path = ROOT) -> list[str]:
+
+    out: list[str] = []
+    schemas_dir = root / "flow" / "schemas"
+    schema_path = schemas_dir / "graph.schema.json"
+    step_schema_path = schemas_dir / "step-record.schema.json"
+    try:
+        jsonschema.validate(graph, json.loads(schema_path.read_text()))
+    except jsonschema.ValidationError as e:
+        out.append(f"schema: {e.message}")
+        return out
+    ids = [s["id"] for s in graph["steps"]]
+    states = [s for s in fs.STATES if s != "outside"]
+    if ids != states:
+        out.append(f"steps {ids} are not flow-state's STATES {states}")
+
+    seen_atoms: set[str] = set()
+    for s in graph["steps"]:
+        aid = s["atom_id"]
+        if aid in seen_atoms:
+            out.append(f"duplicate atom_id {aid} on step {s['id']}")
+        seen_atoms.add(aid)
+        if s["prose_ref"]["marker"] != f"step:{s['id']}":
+            out.append(f"step {s['id']} prose_ref.marker is {s['prose_ref']['marker']!r}, expected 'step:{s['id']}'")
+
+    edges, backs = graph["edges"], graph["back_edges"]
+    gate_to = [e["to"] for e in edges if is_noted(e["record"])]
+    if gate_to != list(fs.GATE_STATES):
+        out.append(f"note-recorded edges lead to {gate_to}, not GATE_STATES {list(fs.GATE_STATES)}")
+    for e in edges + backs:
+        rec = e["record"]
+        if bool(e.get("derived")) != (rec is None):
+            out.append(f"edge {e['from']}→{e['to']}: derived={e.get('derived')} with record {rec}")
+        if is_noted(rec):
+            p = fs.parse_note(rec["example"])
+            if p.kind != "gate" or p.state != e["to"]:
+                out.append(f"example {rec['example']!r} is not a {e['to']} gate ({p.kind}: {p.why or p.state})")
+            else:
+                back = fs.is_back_edge(fs.Gate(p.state, p.detail, ""))
+                if back != (e in backs):
+                    out.append(f"example {rec['example']!r}: back-edge marker is {back}")
+    for e in edges:
+        c = e["closes_on"]
+        if ":" in c and not (schemas_dir / f"{c.split(':', 1)[1]}.schema.json").is_file():
+            out.append(f"closes_on {c}: no schema file under flow/schemas")
+        if e["judge"] == "human" and c != "message:gate-question":
+            out.append(f"human edge {e['from']}→{e['to']} closes on {c}")
+        if (e["judge"] == "none") != bool(e.get("derived")):
+            out.append(f"edge {e['from']}→{e['to']}: judge {e['judge']} with derived={e.get('derived')}")
+    human = [(e["from"], e["to"]) for e in edges if e["judge"] == "human"]
+    if human != HUMAN:
+        out.append(f"human-judged edges are {human}, not {HUMAN}")
+    reviewer = [(e["from"], e["to"], e["closes_on"]) for e in edges if e["judge"] == "reviewer"]
+    if reviewer != REVIEWER:
+        out.append(f"reviewer edges are {reviewer}, not {REVIEWER}")
+    for name, want in (("direct", DIRECT), ("planned", PLANNED)):
+        got = chain(edges, name)
+        if got != want:
+            out.append(f"{name} path is {got}, not {want}")
+    for b in backs:
+        if b["to"] not in ("scoped", "implementing"):
+            out.append(f"back edge {b['from']}→{b['to']} leads outside scoped and implementing")
+    derived_backs = [(b["from"], b["to"]) for b in backs if b.get("derived")]
+    if derived_backs != [("verified", "implementing")]:
+        out.append(f"derived back edges are {derived_backs}, not [('verified', 'implementing')]")
+
+    if not step_schema_path.is_file():
+        out.append("missing flow/schemas/step-record.schema.json")
+        return out
+    step_schema = json.loads(step_schema_path.read_text())
+
+    marker_cache: dict[str, dict[str, dict]] = {}
+    for s in graph["steps"]:
+        rel_file = s["prose_ref"]["file"]
+        if rel_file not in marker_cache:
+            skill_path = root / rel_file
+            if not skill_path.is_file():
+                out.append(f"step {s['id']} prose_ref.file {rel_file!r} does not exist")
+                marker_cache[rel_file] = {}
+            else:
+                markers, m_errs = scan_step_markers(skill_path.read_text())
+                for err in m_errs:
+                    out.append(f"{rel_file}: {err}")
+                marker_cache[rel_file] = markers
+
+        markers = marker_cache[rel_file]
+        sid = s["id"]
+        if sid not in markers:
+            out.append(f"step {sid}: missing marker block step:{sid} in {rel_file}")
+            continue
+        m_info = markers[sid]
+        if m_info["atom_id"] != s["atom_id"]:
+            out.append(
+                f"step {sid}: marker atom_id {m_info['atom_id']!r} in {rel_file} != graph atom_id {s['atom_id']!r}"
+            )
+        sidecar_path = root / "flow" / "steps" / f"{sid}.json"
+        if not sidecar_path.is_file():
+            out.append(f"step {sid}: missing sidecar flow/steps/{sid}.json")
+            continue
+        sidecar = json.loads(sidecar_path.read_text())
+        out.extend(
+            check_step_sidecar(
+                sidecar,
+                s,
+                m_info["sha256"],
+                contract_sha256(graph, sid),
+                step_schema,
+            )
+        )
+
+    return out
+
+
+def render(graph: dict, path: str | None = None) -> str:
+    """flow/graph.md: a title line, a provenance line, one Mermaid block. Mermaid has one
+    dashed arrow style, so derived and back edges share `-.->` and their labels tell them apart."""
+    lines = [
+        "# The flow graph",
+        "",
+        f"Rendered by `bin/flow-graph render` from `flow/graph.json` (flow `{graph['flow']}`). Do not edit; "
+        "the test suite compares this file with the render.",
+        "",
+        "```mermaid",
+        "flowchart LR",
+    ]
+    on_path = chain(graph["edges"], path) if path else None
+    for s in graph["steps"]:
+        if on_path is None or s["id"] in on_path:
+            lines.append(f'  {s["id"]}["{s["id"]}"]')
+    for e in graph["edges"]:
+        if path and path not in e["paths"]:
+            continue
+        arrow = "-.->" if e.get("derived") else "-->"
+        lines.append(f"  {e['from']} {arrow}|{e['judge']}, {e['closes_on']}| {e['to']}")
+    lines.append("  %% back edges")
+    for b in graph["back_edges"]:
+        marker = "derived" if b.get("derived") else re.search(r"(invalidated|reopened)", b["record"]["note"]).group(1)
+        lines.append(f"  {b['from']} -.->|back, {marker}| {b['to']}")
+    lines += ["```", ""]
+    return "\n".join(lines)
+
+
+def _handle_probe_signal(signum: int, _frame) -> None:
+    sys.exit(128 + signum)
+
+
+def _run_probe_cli(rest: list[str]) -> int:
+    if "--" not in rest:
+        print(
+            "flow-graph: usage: flow-graph run-probe --task ID --base SHA --head-tree SHA --output PATH [--k N] [--timeout-s S] [--cwd DIR] [--disposition TEXT] [--no-git-diff] [--file REL ...] -- CMD [ARG ...]",
+            file=sys.stderr,
+        )
+        return 2
+    sep = rest.index("--")
+    opts, command = rest[:sep], rest[sep + 1 :]
+    if not command:
+        print("flow-graph: run-probe requires a test command after '--'", file=sys.stderr)
+        return 2
+
+    task = base = head_tree = output = disposition = None
+    cwd_label = "."
+    req_k, timeout_s = 3, 60
+    diff_scope = True
+    files: list[str] = []
+
+    i = 0
+    while i < len(opts):
+        flag = opts[i]
+        if flag == "--no-git-diff":
+            diff_scope = False
+            i += 1
+            continue
+        if i + 1 >= len(opts):
+            print(f"flow-graph: missing value for {flag}", file=sys.stderr)
+            return 2
+        val = opts[i + 1]
+        if flag == "--task":
+            task = val
+        elif flag == "--base":
+            base = val
+        elif flag == "--head-tree":
+            head_tree = val
+        elif flag == "--output":
+            output = val
+        elif flag == "--cwd":
+            cwd_label = val
+        elif flag == "--disposition":
+            disposition = val
+        elif flag == "--file":
+            files.append(val)
+        elif flag == "--k":
+            try:
+                req_k = int(val)
+            except ValueError:
+                print(f"flow-graph: invalid integer for --k: {val!r}", file=sys.stderr)
+                return 2
+        elif flag == "--timeout-s":
+            try:
+                timeout_s = int(val)
+            except ValueError:
+                print(f"flow-graph: invalid integer for --timeout-s: {val!r}", file=sys.stderr)
+                return 2
+        else:
+            print(f"flow-graph: unknown run-probe flag: {flag}", file=sys.stderr)
+            return 2
+        i += 2
+
+    if not (task and base and head_tree and output) or req_k < 1 or timeout_s < 1:
+        print(
+            "flow-graph: run-probe requires --task, --base, --head-tree, --output, --k >= 1, and --timeout-s >= 1",
+            file=sys.stderr,
+        )
+        return 2
+
+    work_root = Path.cwd().resolve()
+    out_path = Path(output).resolve()
+    if out_path.is_relative_to(work_root):
+        print(
+            f"flow-graph: --output {output!r} lies inside repository root {work_root}; write receipt outside the covered tree",
+            file=sys.stderr,
+        )
+        return 2
+
+    if not files:
+        if not diff_scope:
+            print("flow-graph: --no-git-diff requires at least one --file", file=sys.stderr)
+            return 2
+        r = subprocess.run(
+            ["git", "diff", "--name-only", f"{base}..HEAD"],
+            cwd=work_root,
+            text=True,
+            capture_output=True,
+        )
+        if r.returncode != 0:
+            print(f"flow-graph: git diff failed: {r.stderr.strip()}", file=sys.stderr)
+            return 1
+        files = [line.strip() for line in r.stdout.splitlines() if line.strip()]
+
+    prev_term = signal.signal(signal.SIGTERM, _handle_probe_signal)
+    prev_int = signal.signal(signal.SIGINT, _handle_probe_signal)
+    try:
+        doc = run_probe(
+            task=task,
+            base_commit=base,
+            head_tree=head_tree,
+            files=files,
+            command=command,
+            root=work_root,
+            cwd_label=cwd_label,
+            requested_k=req_k,
+            max_seconds=timeout_s,
+            disposition=disposition,
+            diff_scope=diff_scope,
+        )
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    except Exception as e:
+        print(f"flow-graph: {e}", file=sys.stderr)
+        return 1
+    finally:
+        signal.signal(signal.SIGTERM, prev_term)
+        signal.signal(signal.SIGINT, prev_int)
+
+    found = check_stochastic_receipt(doc, root=ROOT)
+    print("\n".join(found) if found else "ok")
+    return 1 if found else 0
+
+
+def main(argv: list[str]) -> int:
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    cmd, rest = argv[0], argv[1:]
+    if cmd == "check-receipt":
+        if len(rest) != 1:
+            print("flow-graph: usage: flow-graph check-receipt <path>", file=sys.stderr)
+            return 2
+        try:
+            doc = json.loads(Path(rest[0]).read_text())
+        except Exception as e:
+            print(f"flow-graph: {e}", file=sys.stderr)
+            return 1
+        found = check_stochastic_receipt(doc, root=ROOT)
+        print("\n".join(found) if found else "ok")
+        return 1 if found else 0
+    if cmd == "run-probe":
+        return _run_probe_cli(rest)
+    if cmd == "record-retro":
+        return _record_retro_cli(rest)
+    graph_path, path = GRAPH, None
+    while rest:
+        if rest[0] == "--graph" and len(rest) > 1:
+            graph_path, rest = Path(rest[1]), rest[2:]
+        elif rest[0] == "--path" and len(rest) > 1 and rest[1] in ("direct", "planned") and cmd == "render":
+            path, rest = rest[1], rest[2:]
+        else:
+            print(f"flow-graph: usage: {__doc__.strip().splitlines()[2].strip()}", file=sys.stderr)
+            return 2
+    if cmd not in ("check", "render", "refresh-steps"):
+        print("flow-graph: usage: flow-graph check|render|refresh-steps|check-receipt|record-retro|run-probe [--graph PATH] [--path direct|planned]", file=sys.stderr)
+        return 2
+
+    if cmd == "refresh-steps":
+        try:
+            refresh_steps(graph_path, root=ROOT)
+        except Exception as e:
+            print(f"flow-graph: {e}", file=sys.stderr)
+            return 1
+        print("ok")
+        return 0
+    graph = json.loads(graph_path.read_text())
+    if cmd == "render":
+        sys.stdout.write(render(graph, path))
+        return 0
+    found = problems(graph, load_flow_state(), root=ROOT)
+    print("\n".join(found) if found else "ok")
+    return 1 if found else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
