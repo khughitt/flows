@@ -3,6 +3,10 @@
 The read model joins one task's records, decisions sets and typed gates by task, kind, round
 and finding id. No event supersedes another: authority (who authorized an answer) and
 outcome (what happened to the finding) are derived separately (design: Decisions).
+
+A decision or adoption is settled by the user (`human`) or by a reviewer or agent under a
+grant (`delegated`); the user's authority, wherever it exists, is the one in force
+(delegated review decisions design, sections 2 and 4).
 """
 
 from hashlib import sha256
@@ -14,13 +18,13 @@ from flows.review import identity, rounds
 from flows.review.contracts import ContractError, validate_stored_decisions
 
 __all__ = [
-    "DecisionSet", "check_decisions", "decision_sets", "decisions_note", "finding_history",
-    "next_set", "task_history",
+    "DecisionSet", "check_adoption_rounds", "check_decisions", "decision_sets", "decisions_note",
+    "finding_history", "next_set", "task_history",
 ]
 
 DECISIONS_FILE = re.compile(r"review-(spec|plan|impl)-([1-9]\d*)-decisions-([1-9]\d*)\.json")
 PRIOR_REF = re.compile(r"([1-9]\d*)/([A-Z][A-Z0-9]*)")
-EVENT_TYPES = ("disposition", "decision", "adoption")
+NOTE_LABELS = ("disposition", "decision", "delegated decision", "adoption", "delegated adoption")
 GATE_SCOPE = {"designed": "accepted at the designed gate", "planned": "accepted at the planned gate"}
 
 
@@ -70,12 +74,58 @@ def next_set(show: dict, kind: str, round_no: int) -> int:
     return max(taken, default=0) + 1
 
 
-def check_decisions(document: dict, record: dict) -> None:
+def _quoted_words(event: dict) -> str | None:
+    """The words a decision or adoption quotes: the user's, or the delegate's own if given."""
+    return (event.get("human") or event["delegated"]).get("words")
+
+
+def _choice_source(event: dict) -> str:
+    """Where a decision's choice comes from (design section 2): `words` when the quoted words
+    are the choice, an option id the decider named or the whole answer; otherwise `recorder`,
+    the recorder's reading of the words, as when a delegate gives none."""
+    words = _quoted_words(event)
+    return "words" if words is not None and words.strip() == event["choice"].strip() else "recorder"
+
+
+def _check_adoption(event):
+    delegated = event.get("delegated")
+    if delegated and delegated["decider"] == "reviewer" and "round" not in delegated:
+        raise ContractError(f"adoption of {event['revision']['path']}: a reviewer's adoption cites the round "
+                            "whose accept it records (delegated.round)")
+
+
+def _check_decision(event, finding, ruled):
+    fid = event["finding"]
+    if "delegated" in event:
+        if finding["decision"]["decider"] != "user":
+            raise ContractError(f"{fid} is the author's to decide: settle it with a decided disposition, "
+                                "not a delegated decision")
+        if "round" in event["delegated"]:
+            raise ContractError(f"{fid}: only an adoption cites a round; a delegated decision gives its "
+                                "session or message")
+        if fid in ruled:
+            raise ContractError(f"{fid} already has the user's decision; a delegate cannot replace it, and "
+                                "changing it is the user's to record")
+    else:
+        ruled.add(fid)
+    words = _quoted_words(event)
+    options = {option["id"] for option in finding["decision"].get("options", [])}
+    if words is not None and words.strip() in options and event["choice"] != words.strip():
+        raise ContractError(f"{fid}: the quoted words name option {words.strip()}; record choice {words.strip()}")
+
+
+def check_decisions(document: dict, record: dict, sets: list[DecisionSet]) -> None:
     """The rules a schema cannot state: every event names a finding of this review, an owner
-    only on a deferral, and a human decision or `decided` only on a decision finding."""
+    only on a deferral, a decision or `decided` only on a decision finding, and the rules of
+    delegation (design section 2, rules 1, 2, 4 and 6). `sets` are the review's stored sets."""
     findings = {f["id"]: f for f in record["findings"]}
+    review = document["review"]
+    ruled = {event["finding"] for decision_set in sets
+             if (decision_set.kind, decision_set.round) == (review["kind"], review["round"])
+             for event in decision_set.document["events"] if event["type"] == "decision" and "human" in event}
     for event in document["events"]:
         if event["type"] == "adoption":
+            _check_adoption(event)
             continue
         finding = findings.get(event["finding"])
         if finding is None:
@@ -86,12 +136,40 @@ def check_decisions(document: dict, record: dict) -> None:
         decided = event["type"] == "decision" or event.get("outcome") == "decided"
         if decided and finding["kind"] != "decision":
             raise ContractError(f"{event['finding']} is a defect; only a decision finding is decided")
+        if event["type"] == "decision":
+            _check_decision(event, finding, ruled)
+
+
+def check_adoption_rounds(events: list[dict], kind: str, reviews: list[rounds.StoredReview]) -> None:
+    """Rule 3 on bound events: a delegated adoption's `round` names a recorded review of this
+    task and kind that accepted the adopted revision (same repository, path and blob)."""
+    by_round = {review.round: review for review in reviews}
+    for event in events:
+        n = event.get("delegated", {}).get("round") if event["type"] == "adoption" else None
+        if n is None:
+            continue
+        label = f"adoption of {event['revision']['path']}"
+        review = by_round.get(n)
+        if review is None:
+            raise ContractError(f"{label}: {kind} round {n} is not a recorded review of this task")
+        verdict = review.document["verdict"]
+        if verdict != "accept":
+            raise ContractError(f"{label}: {kind} round {n} is a {verdict} round; a delegated adoption cites "
+                                "an accepting round")
+        if review.revision != _triple(event["revision"]):
+            raise ContractError(f"{label}: {kind} round {n} accepted {' '.join(review.revision)}, not the "
+                                f"adopted revision {' '.join(_triple(event['revision']))}")
+
+
+def _note_label(event: dict) -> str:
+    """How the `review decisions:` note counts an event: delegated events apart."""
+    return f"delegated {event['type']}" if "delegated" in event else event["type"]
 
 
 def decisions_note(document: dict, number: int, by: str) -> str:
     review = document["review"]
-    counts = ", ".join(f"{kind} {n}" for kind in EVENT_TYPES
-                       if (n := sum(e["type"] == kind for e in document["events"])))
+    labels = [_note_label(event) for event in document["events"]]
+    counts = ", ".join(f"{label} {n}" for label in NOTE_LABELS if (n := labels.count(label)))
     return f"review decisions: {review['kind']} round {review['round']} set {number} — {counts}; by: {by}"
 
 
@@ -134,17 +212,31 @@ class _Task:
             gates.append(gate)
         return gates
 
+    def adoption(self, decision_set, event):
+        """One adoption event as an authority: the user's (`adopted`) or a delegate's
+        (`delegated-adoption`, with the accepting round's verdict and reviewer when it cites one)."""
+        common = {"via": "decide", "set": decision_set.number, "revision": event["revision"], "scope": event["scope"]}
+        if "task_decision" in event:
+            common["task_decision"] = event["task_decision"]
+        if "human" in event:
+            return {"kind": "adopted", **common, "human": _human(event["human"])}
+        delegated = event["delegated"]
+        adoption = {"kind": "delegated-adoption", **common, "delegated": dict(delegated)}
+        review = self.records.get((decision_set.kind, delegated.get("round")))
+        if review is not None:
+            adoption["review"] = {"kind": decision_set.kind, "round": review.round,
+                                  "verdict": review.document["verdict"], "reviewer": review.document["reviewer"]["label"]}
+        return adoption
+
     def adoptions(self, kind):
-        """Human adoptions of an exact file revision, with their note positions."""
+        """Adoptions of an exact file revision, by `decide` or a typed gate, with their note positions."""
         found = []
         for decision_set in self.sets:
             if decision_set.kind != kind:
                 continue
             for index, event in enumerate(decision_set.document["events"]):
                 if event["type"] == "adoption":
-                    found.append(((decision_set.position, index), {
-                        "kind": "adopted", "via": "decide", "set": decision_set.number,
-                        "revision": event["revision"], "scope": event["scope"], "human": _human(event["human"])}))
+                    found.append(((decision_set.position, index), self.adoption(decision_set, event)))
         for gate in self.gates:
             if gate["kind"] == kind and gate["linked"]:
                 found.append(((gate["position"], 0), {
@@ -161,25 +253,55 @@ def _events(task, kind, round_no, finding_id):
         for index, event in enumerate(decision_set.document["events"]):
             if event.get("finding") != finding_id:
                 continue
-            by = "human" if event["type"] == "decision" else decision_set.by
+            if event["type"] == "decision":
+                by = "human" if "human" in event else event["delegated"]["decider"]
+                event = {**event, "choice_source": _choice_source(event)}
+            else:
+                by = decision_set.by
             events.append(((decision_set.position, index), {"set": decision_set.number, "by": by, **event}))
     return events
 
 
-def _authority(task, kind, finding, events):
-    decisions = [event for _, event in events if event["type"] == "decision"]
-    if decisions:
-        human = decisions[-1]
-        return {"kind": "human", "choice": human["choice"], **_human(human["human"])}
-    dispositions = [(position, event) for position, event in events if event["type"] == "disposition"]
-    adoptions = task.adoptions(kind)
+def _settled(event):
+    """A decision event as the authority it gives: the user's ruling or a delegate's."""
+    authority = {"choice": event["choice"], "choice_source": event["choice_source"]}
+    if "task_decision" in event:
+        authority["task_decision"] = event["task_decision"]
+    if "human" in event:
+        return {"kind": "human", **authority, **_human(event["human"])}
+    return {"kind": "delegated", **authority, **event["delegated"]}
+
+
+def _adopting(dispositions, adoptions, kind):
+    """The adoption of this kind, after a disposition, of that disposition's exact file revision."""
     for position, event in reversed(dispositions):
         revision = event.get("revision")
         if not revision or "tree" in revision:
             continue
         for at, adoption in adoptions:
-            if at > position and _triple(adoption["revision"]) == _triple(revision):
+            if adoption["kind"] == kind and at > position and _triple(adoption["revision"]) == _triple(revision):
                 return adoption
+    return None
+
+
+def _authority(task, kind, finding, events):
+    """The first that applies: the user's decision, the user's adoption, a delegate's decision,
+    a delegate's adoption, then a proposal or the author's own (design section 4)."""
+    decisions = [event for _, event in events if event["type"] == "decision"]
+    dispositions = [(position, event) for position, event in events if event["type"] == "disposition"]
+    human = [event for event in decisions if "human" in event]
+    if human:
+        return _settled(human[-1])
+    adoptions = task.adoptions(kind)
+    adopted = _adopting(dispositions, adoptions, "adopted")
+    if adopted:
+        return adopted
+    delegated = [event for event in decisions if "delegated" in event]
+    if delegated:
+        return _settled(delegated[-1])
+    adopted = _adopting(dispositions, adoptions, "delegated-adoption")
+    if adopted:
+        return adopted
     if not dispositions:
         return {"kind": "none"}
     decider = finding["decision"]["decider"] if finding["kind"] == "decision" else "author"
@@ -195,12 +317,24 @@ def _outcome(events):
 
 
 def _conflicts(events):
-    conflicts, human = [], None
+    """Dispositions whose choice differs from the decision in force when they were recorded:
+    the latest human decision, otherwise the latest delegated one."""
+    conflicts, human, delegated = [], None, None
     for _, event in events:
         if event["type"] == "decision":
-            human = event["choice"]
-        elif human is not None and "choice" in event and event["choice"] != human:
-            conflicts.append({"set": event["set"], "choice": event["choice"], "human_choice": human})
+            if "human" in event:
+                human = event
+            else:
+                delegated = event
+            continue
+        in_force = human or delegated
+        if in_force is None or "choice" not in event or event["choice"] == in_force["choice"]:
+            continue
+        conflict = {"set": event["set"], "choice": event["choice"], "kind": "human" if human else "delegated",
+                    "decided": in_force["choice"]}
+        if not human:
+            conflict.update(decider=in_force["delegated"]["decider"], grant=in_force["delegated"]["grant"])
+        conflicts.append(conflict)
     return conflicts
 
 
@@ -253,8 +387,16 @@ def _status(task, kind, round_no):
     return "note only"
 
 
+def _round_adoptions(task, kind, round_no):
+    """The adoptions recorded against one round, in note order, findings or not (design section 4)."""
+    return [task.adoption(decision_set, event) for decision_set in task.sets
+            if (decision_set.kind, decision_set.round) == (kind, round_no)
+            for event in decision_set.document["events"] if event["type"] == "adoption"]
+
+
 def _round(task, kind, round_no):
-    result = {"kind": kind, "round": round_no, "status": _status(task, kind, round_no)}
+    result = {"kind": kind, "round": round_no, "status": _status(task, kind, round_no),
+              "adoptions": _round_adoptions(task, kind, round_no)}
     review = task.records.get((kind, round_no))
     if review is None:
         result["notes"] = [text for text in task.notes

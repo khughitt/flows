@@ -12,7 +12,7 @@ Every read is routed to the project's registered root (`tasks -C <root>`), so
 the listing is the same from any checkout or worktree.
 
 A retro may lead with a step tag, `retro: [<step>] <pattern> — <effect>`
-(skills/flow/SKILL.prospective.md, closing sequence). The entry's `step` is that
+(skills/flow/SKILL.md, closing sequence). The entry's `step` is that
 tag's step id, or null; the text keeps the tag. `flow-graph record-retro` takes
 one --json entry and records it on that step's sidecar.
 
@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -112,7 +113,13 @@ def render(entries: list[Entry], width: int | None = None) -> str:
         body = (textwrap.fill(e.text, width=max(width, 24), initial_indent="    ",
                               subsequent_indent="    ")
                 if width else "    " + e.text)
-        blocks.append(f"{e.date}  {e.project.ljust(column)}  {e.task}  {e.title}\n{body}")
+        identity = f"{e.date}  {e.project.ljust(column)}  {e.task}"
+        heading = f"{identity}  {e.title}"
+        if width and len(heading) > width:
+            title = textwrap.fill(e.title, width=max(width, 1), initial_indent="  ",
+                                  subsequent_indent="  ", break_on_hyphens=False)
+            heading = f"{identity}\n{title}"
+        blocks.append(f"{heading}\n{body}")
     return "\n\n".join(blocks)
 
 
@@ -206,11 +213,9 @@ def collect(project: str | None) -> tuple[list[Entry], list[dict]]:
     return entries, warnings
 
 
-def terminal_width() -> int | None:
-    """The wrap width for text output: the terminal, capped; None when piped."""
-    if not sys.stdout.isatty():
-        return None
-    return min(os.get_terminal_size().columns, 100)
+def terminal_width() -> int:
+    """The wrap width for text output, using 100 when it is unknown."""
+    return shutil.get_terminal_size((100, 0)).columns
 
 
 USAGE = "retros: usage: retros [--since <date|Nd|Nw>] [--project <prefix>] [--json]"

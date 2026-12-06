@@ -22,11 +22,68 @@ obs --json outcomes report --since <enroll-start> --until <close-by> --cohort --
   | bin/trial-verdict <trial-file> --census census.json
 ```
 
-Follow the arm printed after start; a lookup failure is not permission to choose
-an arm. Status reads through today or close_by, whichever comes first; census is
+Follow the routing printed after start ([routing](#routing)); a lookup failure is
+not permission to choose an arm. Status reads through today or close_by, whichever comes first; census is
 always at close_by. `--validate` on trial-verdict checks paired inputs without an
 outcome. `--as-of YYYY-MM-DD` sets the verdict date explicitly, useful for fixtures.
 Before read_on, normal verdict mode reads no census/report and computes nothing.
+
+## Routing
+
+`bin/trial-arm <id>` first reads the task through `tasks show`, so a short or aliased
+id routes as its canonical id does. It then prints one routing decision per task,
+chosen in this order:
+
+1. **Trial member,** on or before that trial's read_on: its arm, as
+   `<trial>: flow <on|off> (unit <unit-id>)`, or `(moved from unit <a> to unit <b>)` for
+   a task re-parented under another unit (see [units](#units-eligibility-and-assignment)).
+   A trial governs its projects from enroll's start through read_on, so off-arm units
+   stay off after close_by. Lookups write trial notes only through close_by;
+   afterwards they read membership and write nothing, so the census at close_by does
+   not change.
+
+   `tasks move` copies a task's notes, so a moved record keeps the membership it
+   recorded. A unit whose root (or member) now lives in another project keeps its
+   root's decision, read from the root's record under its old id and checked against
+   every member's recorded arm and the arm function, as `trial-arm protect` checks
+   it; a missing root or a disagreement exits 2. Its descendants in the new project,
+   including children created after the move, climb to it as within any project.
+   This carried membership takes precedence over a concurrent trial registered for
+   the destination project. In
+   a project outside the trial, only such a carried unit makes a task a member, and
+   membership notes go only to that project's member records. Membership recorded
+   after a move follows the ordinary rule above when the task is re-parented: the
+   physical root's unit decides execution and the move is recorded. Ordinary lookups
+   never read move history, and when no trial governs the date they read no trial
+   records at all.
+2. **Ongoing flow work:** the task, or the planned parent it is a declared step of (the
+   tracker's `step` field, which the flow skill sets on each plan step, under a direct
+   parent with process planned), has a gate past scoped in its effective history, as
+   `bin/flow-state <id> --json` reports in `passed_scoped`. An ordinary child of that
+   parent does not inherit its flow. It prints
+   `not enrolled: <reason> — flow on (continuing: <state>)`, whatever the default says;
+   `<state>` is flow-state's state of the task, or of the parent when only the parent
+   qualifies. A cancelled gate does not count; an inconsistent record still routes.
+3. **Everything else,** including a task whose only gate is scoped:
+   `not enrolled: <reason> — flow <on|off> (default; scope: code)`.
+
+`<reason>` is the trial's (`unit <root> first started <date>, outside enroll`, or
+`not started`) or `no trial for <prefix>`. The default comes from the checked-in
+`evals/default-arm.toml`, with exactly two keys:
+
+```toml
+default = "off"   # or "on"
+scope = "code"
+```
+
+The file is read only when routing reaches this branch: a missing file, another key,
+or another value exits 2 there, and never stops a trial member's arm or ongoing flow
+work. `scope = "code"` means the
+default applies to tasks that change a code checkout; a task that changes no code
+checkout runs as before, by the session's own scope judgement. The installed
+`~/.agents/bin/trial-arm` resolves to the main flows checkout, so a commit to the file
+is live: committing `default = "on"` is the flip, and `default = "off"` the admission
+rollback, which leaves ongoing flow work on flow.
 
 ## Trial file
 
@@ -63,12 +120,14 @@ A work item is a task's highest same-project ancestor reached while each parent
 has process set. Recorded membership freezes its analysis unit even if the task
 is later moved. A unit enrolls when its earliest member first start lies inside
 enroll; no start means not enrolled yet. Its recorded decision wins over later
-tree changes. Lookup remains active through close_by for existing units/children.
+tree changes. Lookup writes notes through close_by for existing units/children and
+keeps answering their arm, read-only, through read_on.
 
 The arm is deterministic: hash UTF-8 `trial-id:unit-id` with SHA-256; low bit 1
 of its first byte means on, 0 means off. Hash ids use the trial's listed prefix,
 while exported task ids are canonical. Prefix aliases must not collapse two listed
-projects into one, and trials may not overlap on a resolved project/date range.
+projects into one, and trials may not overlap on a resolved project while both
+govern it (enroll start through read_on, inclusive).
 Parent cycles, contradictory arms/decisions and unresolved required aliases fail.
 
 When a task moves to another physical root, retain its original analysis unit.
@@ -76,6 +135,34 @@ Execution follows the destination unit's arm when enrolled, otherwise the root's
 actual gated workflow. Record the move and its execution arm; a mismatch affects
 compliance, never rewrites original random assignment. Only the user authorizes
 an override; record it so it remains visible in compliance.
+
+### Enrollment requirements for future trials
+
+Before opening enrollment, record the following rules and who checks them in the
+registration. Apply the same checks to each candidate unit before assigning an
+arm, without inspecting its assignment or outcomes. Record the unit root, the
+eligibility decision and its supporting task or document revisions so the census
+can reproduce the enrollment decision.
+
+- **Work gated on the trial.** Check the unit's required work, including its
+  children, prerequisites and approved specs or plans. Exclude the unit if
+  delivery depends on the trial's own readout or another trial milestone that
+  cannot be satisfied by `close_by`. Hold enrollment while a trial-dependent
+  prerequisite's timing or applicability is unresolved. Recheck a held candidate
+  before its qualifying start and while enrollment is open. A unit that never
+  clears the check stays outside the enrolled denominator.
+- **Recurring roots.** Exclude a unit whose root is recurring when screened for
+  enrollment. A recurring record can contain several completions, including
+  completions before enrollment. The census and outcomes report join on task ID
+  and have no shared occurrence identity. The exclusion applies before assignment
+  and when reconstructing late decisions. A later registration that admits
+  recurring roots must define the enrolled occurrence, its qualifying completion
+  and how both verdict inputs identify it before enrollment opens.
+
+The trial owner must verify that the enrollment and census paths apply the
+registered rules before opening a future trial. `flow-trial-1` uses its frozen
+registration and primary verdict tools. The recurring-unit sensitivity read for
+that trial has its own definition in the readout records.
 
 ## Trial notes
 
@@ -131,6 +218,10 @@ timestamps when no corresponding outcome row exists. Both inputs are produced
 together on one side of a rename; the reader rejects duplicate rows/membership,
 wrong trial/assignment or disagreement in first start/close UTC dates.
 
+The verdict's descriptive token median uses delivered units with a reading for
+every member delivered by the cutoff. It reports the complete count and the
+number with partial token evidence. No complete readings yields unavailable.
+
 Delivery means the root first closed done by close_by. The denominator is every
 enrolled unit, including stopped/open/dropped work. A delivered unit is defective
 if any available member row has a defect. Otherwise a missing row for a member
@@ -167,9 +258,9 @@ registration bytes and the material-change rule.
 
 ## Failures
 
-`trial-arm` exits 0 for an answer,1 for a missing task,2 for usage, unavailable
-tasks/aliases, malformed dates/frontmatter, overlaps, cycles or contradictory
-records. A missing project is not an empty trial. Census/status read registered
+`trial-arm` exits 0 for an answer,1 for a task tasks reports as not found,2 for usage, unavailable
+tasks/aliases, a flow-state failure, a missing or invalid default arm file,
+malformed dates/frontmatter, overlaps, cycles or contradictory records. A missing project is not an empty trial. Census/status read registered
 project records and intentionally require tasks; `TRIAL_ARM_TASKS` selects its executable.
 `trial-verdict` reads supplied files/stdin without a registry:0 includes every
 insufficient result;2 means invalid/mismatched inputs. Use --validate to diagnose
@@ -191,11 +282,16 @@ No environment variable or CLI option replaces or activates it. Private registra
 references the exact code commit/path/file digest; it does not duplicate the salt.
 `tasks where` locates private records for internal operators.
 
+If `review-effort` cannot read or record task history, its stderr identifies the
+failed `tasks` operation and gives an inspection hint. For a failed `tasks note`,
+inspect the task before retrying because the assignment may already be recorded.
+
 The read-only `bin/review-effort protect <task-id>` command checks whether Band must
 preserve the ordinary review route. It uses activation, original project membership
 and pre-activation review history, independent of a proposed harness or model. It
 makes no draw. `bin/trial-arm protect <task-id>` checks original flow-trial membership
-through the registered readout, including units that moved. An unavailable history
+through the registered readout, including new descendants of moved units. A missing
+requested task exits 1. A missing predecessor or unit root exits 2. An unavailable history
 prevents Band from opening a slot.
 
 The pure `bin/review-effort compute <original-task-id>` command calculates an arm

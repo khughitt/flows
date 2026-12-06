@@ -2,8 +2,13 @@
 
 import json
 
+import pytest
+
 from flows.review.decisions import task_history
-from review_fixtures import HUMAN, SPEC, decide, decisions, file_ref, gate_entry, record, session
+from review_fixtures import (
+    GRANT, HUMAN, SPEC, attach_decisions, bound_ref, decide, decisions, delegated, file_ref, gate_entry, record,
+    session,
+)
 
 
 REPLACEMENT = b"# Design\n\nThe replacement draft: names freeze with the schema.\n"
@@ -101,7 +106,7 @@ def test_the_replay_answers_the_n2_question_without_a_transcript(scratch, projec
         "2/C1 (pre-cutover round 2)", "2/I1 (pre-cutover round 2)", "1/M4 (pre-cutover round 1)", "C2 (legacy label)"]
     assert [r["status"] for r in history["rounds"]] == ["note only", "note only", "recorded", "recorded"]
 
-    text = scratch.review(project["checkout"], "show", project["task"], "--round", "3").stdout
+    text = " ".join(scratch.review(project["checkout"], "show", project["task"], "--round", "3").stdout.split())
     for expected in ("When must the export field names be fixed?",
                      "Reviewer recommends: B (gate only the task that freezes the schema) because the export "
                      "maps names to a source key, not to content",
@@ -121,7 +126,7 @@ def test_a_controller_action_after_a_human_choice_keeps_the_human_authority(scra
                                                       "choice": "B", "why": "Planned it."}])
     assert decide(scratch, project, "spec", 1, carried, "carried.json").returncode == 0
     n2 = finding(show_json(scratch, project), "spec", 1, "N2")
-    assert n2["authority"] == {"kind": "human", "choice": "B", "words": HUMAN["words"],
+    assert n2["authority"] == {"kind": "human", "choice": "B", "choice_source": "recorder", "words": HUMAN["words"],
                                "session": HUMAN["session"], "at": HUMAN["at"]}
     assert n2["outcome"]["outcome"] == "addressed" and n2["conflicts"] == []
     other = decisions(project, "spec", 1, digest, [{"type": "disposition", "finding": "N2", "outcome": "addressed",
@@ -129,7 +134,7 @@ def test_a_controller_action_after_a_human_choice_keeps_the_human_authority(scra
     assert decide(scratch, project, "spec", 1, other, "other.json").returncode == 0
     n2 = finding(show_json(scratch, project), "spec", 1, "N2")
     assert n2["authority"]["choice"] == "B"
-    assert n2["conflicts"] == [{"set": 3, "choice": "A", "human_choice": "B"}]
+    assert n2["conflicts"] == [{"set": 3, "choice": "A", "kind": "human", "decided": "B"}]
     assert [e["type"] for e in n2["events"]] == ["decision", "disposition", "disposition"]
     assert "conflicts with the human's choice B" in scratch.review(project["checkout"], "show", project["task"]).stdout
 
@@ -204,7 +209,8 @@ def test_a_gate_without_a_marker_is_not_linked(scratch, project):
     assert not adopted(history)
     gate, = history["gates"]
     assert gate["linked"] is False and gate["reason"] == "approval not linked: repository unknown"
-    assert "approval not linked: repository unknown" in scratch.review(project["checkout"], "show", project["task"]).stdout
+    text = scratch.review(project["checkout"], "show", project["task"]).stdout
+    assert "approval not linked: repository unknown" in " ".join(text.split())
 
 
 def test_filters_select_rounds_and_show_writes_nothing(scratch, project):
@@ -242,3 +248,128 @@ def test_damaged_and_reserved_rounds_are_told_apart(tmp_path):
                {"name": "round-spec-2.json", "path": str(gate_marker), "bytes": 1}])
     statuses = {r["round"]: r["status"] for r in task_history(show)["rounds"]}
     assert statuses == {1: "damaged: marker without a record or gate note", 2: "human gate"}
+
+
+# --- delegated settlements ----------------------------------------------------------------
+
+def text_of(scratch, project, *args):
+    return " ".join(scratch.review(project["checkout"], "show", project["task"], *args).stdout.split())
+
+
+def test_a_delegated_decision_stands_in_until_the_user_rules(scratch, project):
+    digest = record(scratch, project)
+    words = "Get a human review first."
+    attach_decisions(scratch, project, "spec", 1, digest, [
+        {"type": "decision", "finding": "N2", "choice": "B", "why": "Matches the table.",
+         "delegated": delegated(words=words)}], 1)
+    n2 = finding(show_json(scratch, project), "spec", 1, "N2")
+    assert n2["authority"] == {"kind": "delegated", "choice": "B", "choice_source": "recorder", "decider": "reviewer",
+                               "grant": GRANT, "message": "conversation://peer", "at": "2026-12-06T10:20:00Z",
+                               "words": words}
+    event, = n2["events"]
+    assert (event["by"], event["choice_source"]) == ("reviewer", "recorder")
+    attribution = (f'decided by the reviewer under grant "{GRANT}", standing in for the user: B (recorder\'s reading) '
+                   f'— "{words}" (message conversation://peer, 2026-12-06T10:20:00Z); not the user\'s own decision')
+    text = text_of(scratch, project)
+    assert f"set 1: {attribution}; why: Matches the table." in text
+    assert f"Authority: {attribution}" in text
+    ruling = {"type": "decision", "finding": "N2", "choice": "A", "human": {**HUMAN, "words": "A"}}
+    assert decide(scratch, project, "spec", 1, decisions(project, "spec", 1, digest, [ruling])).returncode == 0
+    n2 = finding(show_json(scratch, project), "spec", 1, "N2")
+    assert (n2["authority"]["kind"], n2["authority"]["choice"], n2["authority"]["choice_source"]) == ("human", "A", "words")
+
+
+def test_a_delegate_without_words_records_only_the_choice(scratch, project):
+    digest = record(scratch, project)
+    attach_decisions(scratch, project, "spec", 1, digest, [
+        {"type": "decision", "finding": "N2", "choice": "B", "delegated": delegated(message="M")}], 1)
+    assert finding(show_json(scratch, project), "spec", 1, "N2")["authority"]["choice_source"] == "recorder"
+    assert ('decided by the reviewer under grant "' + GRANT + '", standing in for the user: B — '
+            "(message M, 2026-12-06T10:20:00Z); not the user's own decision") in text_of(scratch, project)
+
+
+@pytest.mark.parametrize("words, choice, source", [
+    ("B", "B", "words"),
+    ("Freeze names before the base.", "Freeze names before the base.", "words"),
+    ("N1: B. N6: yes.", "B", "recorder"),
+])
+def test_where_a_human_choice_comes_from(scratch, project, words, choice, source):
+    digest = record(scratch, project)
+    ruling = {"type": "decision", "finding": "N2", "choice": choice, "human": {**HUMAN, "words": words}}
+    assert decide(scratch, project, "spec", 1, decisions(project, "spec", 1, digest, [ruling])).returncode == 0
+    n2 = finding(show_json(scratch, project), "spec", 1, "N2")
+    assert n2["events"][0]["choice_source"] == n2["authority"]["choice_source"] == source
+    marked = " (recorder's reading)" if source == "recorder" else ""
+    assert f'decided by the human: {choice}{marked} — "{words}"' in text_of(scratch, project)
+
+
+def test_a_disposition_conflicts_with_the_delegated_choice_in_force(scratch, project):
+    digest = record(scratch, project)
+    attach_decisions(scratch, project, "spec", 1, digest, [
+        {"type": "decision", "finding": "N2", "choice": "B", "delegated": delegated()},
+        {"type": "disposition", "finding": "N2", "outcome": "addressed", "choice": "A", "why": "Changed."}], 1)
+    n2 = finding(show_json(scratch, project), "spec", 1, "N2")
+    assert n2["conflicts"] == [{"set": 1, "choice": "A", "kind": "delegated", "decided": "B",
+                                "decider": "reviewer", "grant": GRANT}]
+    assert "conflicts with the reviewer's delegated choice B" in text_of(scratch, project)
+
+
+def test_the_users_adoption_outranks_a_delegated_decision(scratch, project):
+    digest = record(scratch, project)
+    revision = bound_ref(scratch, project)
+    attach_decisions(scratch, project, "spec", 1, digest, [
+        {"type": "decision", "finding": "N2", "choice": "B", "delegated": delegated()},
+        {"type": "disposition", "finding": "N2", "outcome": "decided", "choice": "B", "why": "As delegated.",
+         "revision": revision},
+        {"type": "adoption", "revision": revision, "scope": "approved for planning", "human": HUMAN}], 1)
+    assert finding(show_json(scratch, project), "spec", 1, "N2")["authority"]["kind"] == "adopted"
+
+
+def test_a_delegated_adoption_is_the_authority_only_without_the_users(scratch, project):
+    revise = record(scratch, project)
+    revision = bound_ref(scratch, project)
+    accept = record(scratch, project, verdict="accept", findings=[], prior=[], name="accept.json",
+                    env=scratch.reviewer(session(2)))
+    attach_decisions(scratch, project, "spec", 1, revise, [
+        {"type": "disposition", "finding": "N1", "outcome": "addressed", "why": "Fixed.", "revision": revision}], 1)
+    attach_decisions(scratch, project, "spec", 2, accept, [
+        {"type": "adoption", "revision": revision, "scope": "approved for planning",
+         "delegated": {"decider": "reviewer", "grant": GRANT, "round": 2, "at": "2026-12-06T11:00:00Z"}}], 1)
+    authority = finding(show_json(scratch, project), "spec", 1, "N1")["authority"]
+    assert authority["kind"] == "delegated-adoption"
+    assert authority["review"] == {"kind": "spec", "round": 2, "verdict": "accept",
+                                   "reviewer": "codex/gpt-6.2-astra@xhigh"}
+    assert authority["delegated"]["grant"] == GRANT
+
+
+def test_a_clean_accepting_round_shows_its_delegated_approval(scratch, project):
+    """The band-dccf64 replay: a reviewer's accept stands in for the user's approval of a spec,
+    recorded against the round that has no findings."""
+    record(scratch, project)
+    accept = record(scratch, project, verdict="accept", findings=[], prior=[], name="accept.json",
+                    env=scratch.reviewer(session(2)))
+    revision = bound_ref(scratch, project)
+    grant = "fixture note 2026-11-25T15:46:24Z"
+    attach_decisions(scratch, project, "spec", 2, accept, [
+        {"type": "adoption", "revision": revision, "scope": "approved for planning",
+         "delegated": {"decider": "reviewer", "grant": grant, "round": 2, "at": "2026-11-25T16:18:43Z"}}], 1)
+    round_, = show_json(scratch, project, "--kind", "spec", "--round", "2")["rounds"]
+    assert round_["findings"] == []
+    adopted_, = round_["adoptions"]
+    assert adopted_["kind"] == "delegated-adoption" and adopted_["set"] == 1
+    assert adopted_["revision"] == revision and adopted_["scope"] == "approved for planning"
+    assert adopted_["delegated"] == {"decider": "reviewer", "grant": grant, "round": 2, "at": "2026-11-25T16:18:43Z"}
+    assert adopted_["review"] == {"kind": "spec", "round": 2, "verdict": "accept", "reviewer": "codex/gpt-6.2-astra@xhigh"}
+    text = text_of(scratch, project, "--kind", "spec", "--round", "2")
+    assert (f'Adoptions: set 1: adopted by the reviewer under grant "{grant}" ("approved for planning") with '
+            f"fixture:records fixture/docs/specs/design.md blob {revision['blob']}: spec round 2 accept by "
+            "codex/gpt-6.2-astra@xhigh (2026-11-25T16:18:43Z); standing in for the user, not the user's own approval"
+            ) in text
+
+
+def test_a_round_lists_the_users_adoption_too(scratch, project):
+    replay(scratch, project)
+    round4, = show_json(scratch, project, "--round", "4")["rounds"]
+    adopted_, = round4["adoptions"]
+    assert adopted_["kind"] == "adopted" and adopted_["human"]["words"] == "approved for planning, go ahead"
+    assert 'Adoptions: set 1: adopted by the human ("approved for planning")' in text_of(scratch, project, "--round", "4")

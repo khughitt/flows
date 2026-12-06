@@ -86,11 +86,19 @@ After an interruption or a compaction, read before you act: `peer show <task>` p
 
 ## Accepted and approved
 
-The reviewer accepts an exact revision. The revision is **approved** when the lead has noted what
-it stands on: the standing rule, a grant that covers it, or the user's own acceptance of it. On a
-task run under the flow skill it also needs that skill's human gate (`designed` for the spec,
+The reviewer accepts an exact revision. The revision is **approved** when the lead has recorded
+what it stands on: the standing rule, a grant that covers it, or the user's own acceptance of it.
+On a task run under the flow skill it also needs that skill's human gate (`designed` for the spec,
 `planned` for the plan), whatever else covers it. Nothing that builds on an artifact starts
 before it is approved.
+
+Record it with `review decide <task> <kind> <round> <file>`: one adoption event against the
+accepting round, in the shape of `flow/schemas/review-decisions.schema.json`, giving the revision,
+the scope approved, and either `delegated` (`decider` `reviewer`, the standing rule or the grant's
+task note and time as `grant`, the accepting round as `round`, and the accept's time as `at`) or
+`human` (the user's own words, their session or message, and the time). When the user answered
+through `tasks decision`, add its UUID as `task_decision`; the quote and time are then the
+answer's own. `review show <task>` lists the adoption under its round.
 
 The standing rule is the global instructions' (Decisions, Project maturity): when every project
 whose work an artifact governs is experimental or pre-release, the reviewer's acceptance stands in
@@ -182,9 +190,9 @@ wider than the question, apply the narrow reading and file the rest as a task.
    revision alone while it is under review.
 5. On `revise`, read the recorded findings. Address each or answer it with a reason, commit a new
    revision, send it with one line per finding. Answer questions in your own voice.
-6. On an accept, check that the recorded round names the revision you sent. Note what it stands
-   on, or bring the user in to get it approved, with the run open. Tell the reviewer it is
-   approved (for a plan that ends the run, after writing your end thoughts).
+6. On an accept, check that the recorded round names the revision you sent. Record what it stands
+   on (Accepted and approved), or bring the user in to get it approved, with the run open. Tell
+   the reviewer it is approved (for a plan that ends the run, after writing your end thoughts).
 7. On an approved spec, write the plan against that exact revision and send it as in 4, naming
    the spec revision. If the plan shows the spec must change, send the changed spec for review
    first.

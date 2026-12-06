@@ -23,8 +23,6 @@ loader.exec_module(tv)
 ta = tv.ta
 
 T = "flow-trial-1"
-GIT = ["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
-       "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid"]
 
 
 def suffix(task_id):
@@ -42,7 +40,7 @@ def trial_text(today):
 
 
 class Scratch:
-    def __init__(self, root, monkeypatch):
+    def __init__(self, root, monkeypatch, init_git_repo):
         for name, value in {"XDG_CONFIG_HOME": root / "config", "XDG_STATE_HOME": root / "state",
                             "TASKS_SESSION": "trial-rename-test", "TASKS_SESSION_PID": os.getpid(),
                             "TASKS_FORMAT": "json"}.items():
@@ -51,8 +49,7 @@ class Scratch:
         self.tack, self.obs, self.neutral = root / "tack", root / "obs", root / "elsewhere"
         self.neutral.mkdir()
         for checkout, prefix in ((self.tack, "tack"), (self.obs, "obs")):
-            checkout.mkdir()
-            subprocess.run([*GIT, "init", "-q"], cwd=checkout, check=True)
+            init_git_repo(checkout)
             self.tasks(checkout, "init", "--prefix", prefix)
         monkeypatch.chdir(self.neutral)
 
@@ -66,8 +63,8 @@ class Scratch:
                           *(["--parent", parent] if parent else []))["id"]
 
     def commit(self, checkout):
-        subprocess.run([*GIT, "add", "-A"], cwd=checkout, check=True)
-        subprocess.run([*GIT, "commit", "-qm", "fixture"], cwd=checkout, check=True)
+        subprocess.run(["git", "add", "-A"], cwd=checkout, check=True)
+        subprocess.run(["git", "commit", "-qm", "fixture"], cwd=checkout, check=True)
 
     def resolve(self, *inputs):
         return {row["input"]: row for row in self.tasks(self.neutral, "resolve", *inputs)["results"]}
@@ -138,8 +135,10 @@ def comparable(lines):
     return out
 
 
-def test_the_trial_survives_a_rename(tmp_path, monkeypatch):
-    s = Scratch(tmp_path, monkeypatch)
+def test_the_trial_survives_a_rename(tmp_path, monkeypatch, init_git_repo):
+    # Compare whole strata rows across the rename, independent of terminal wrapping.
+    monkeypatch.setenv("COLUMNS", "240")
+    s = Scratch(tmp_path, monkeypatch, init_git_repo)
     today = dt.datetime.now(dt.timezone.utc).date()
     trials = tmp_path / "trials"
     trials.mkdir()

@@ -29,10 +29,10 @@ tt := "python3 tools/tt"
 # Both test directories run: fast and full are the same run, and the push
 # gate selects nothing. `-rs` names the reason for every skipped test, so a hosted run's
 # coverage can be read from its log; it prints nothing when no test is skipped. The check compiles the nine tools, which have no .py extension,
-# and runs flow-graph check.
+# and runs flow-graph check on the task graph and on the flow directory flow/discuss.
 fast_cmd := "PYTHONPATH=src python3 -m pytest bin tests -q -rs"
 test_cmd := "PYTHONPATH=src python3 -m pytest bin tests -q -rs"
-check_cmd := "python3 tools/ops-check && python3 tools/ops-docs check && tasks check && python3 -m py_compile bin/flow-state bin/flow-outcome-verdict bin/retros bin/trial-arm bin/trial-verdict bin/flow-graph bin/flow-gate bin/review-effort bin/review && python3 bin/flow-graph check"
+check_cmd := "python3 tools/ops-check && python3 tools/ops-docs check && tasks check && python3 -m py_compile bin/flow-state bin/flow-outcome-verdict bin/retros bin/trial-arm bin/trial-verdict bin/flow-graph bin/flow-gate bin/review-effort bin/review && python3 bin/flow-graph check && python3 bin/flow-graph check --flow flow/discuss"
 
 # Staged paths that cannot change the code checks' verdict: a commit staging only these
 # runs docs_check_cmd instead of check_cmd. fnmatch globs, `*` crossing `/`. Narrow it
@@ -42,8 +42,10 @@ check_cmd := "python3 tools/ops-check && python3 tools/ops-docs check && tasks c
 # only because check_cmd runs no tests and CI runs the full suite on every pushed branch
 # (a push the CI does not cover warns that no suite runs for it). flow/ is not here:
 # flow/gate-notes.jsonl is the corpus the tests read, so a change to it takes the full check.
+# `*.md` does match the fragments and rendered skill under flow/discuss/, so the docs check
+# also checks that flow directory: prose edited without refresh-steps and skill fails here.
 docs_paths := "*.md docs/* tasks/* evals/*"
-docs_check_cmd := "python3 tools/ops-check && python3 tools/ops-docs check && tasks check"
+docs_check_cmd := "python3 tools/ops-check && python3 tools/ops-docs check && tasks check && python3 bin/flow-graph check --flow flow/discuss"
 
 # Remote refs whose push makes CI run the full suite (test_cmd or its equivalent), as
 # space-separated fnmatch globs: "refs/heads/main", or "refs/heads/*" when CI runs it on

@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 import shutil
+import shlex
 import stat
 import subprocess
 import sys
@@ -43,7 +44,9 @@ FAKE_TASKS = textwrap.dedent('''\
         save(); print(json.dumps({"prefix": "fl", "root": "/fl-root", "warnings": []})); sys.exit(0)
     if cmd == "show":
         tid = [a for a in args[1:] if not a.startswith("--")][0]
-        if tid != state["record"]["id"]:   # a deferred finding's owner, read by flow-state check
+        if tid in state.get("children", {}) and state["children"][tid] is not None:
+            save(); print(json.dumps({"task": state["children"][tid], "children": []})); sys.exit(0)
+        if tid not in (state["record"]["id"], state.get("selector")):
             save()
             if state.get("owner_error"):   # like `tasks`, errors on stderr
                 print(json.dumps({"error": {"kind": state["owner_error"], "detail": "injected"}}), file=sys.stderr); sys.exit(1)
@@ -53,14 +56,28 @@ FAKE_TASKS = textwrap.dedent('''\
             closes = state.get("owner_done_after")
             status = "done" if closes is not None and reads > closes else state["owners"][tid]
             print(json.dumps({"task": {"id": tid, "status": status}, "children": []})); sys.exit(0)
-        save(); print(json.dumps({"task": state["record"], "children": [], "files": state.get("files", [])})); sys.exit(0)
+        record = state["record"]
+        children = [{"id": tid} for tid in state.get("children", {})]
+        inventory = []
+        for kind in ("spec", "plan"):
+            if reference := record.get(kind):
+                path = Path(state.get("records", Path.cwd())) / reference
+                inventory.append({"origin": kind, "location": "path", "reference": reference,
+                                  "path": str(path), "status": "present" if path.is_file() else "missing"})
+        save()
+        print(json.dumps({"task": record, "children": children, "files": state.get("files", []),
+                          "inventory": state.get("inventory", inventory)}))
+        sys.exit(0)
     if cmd == "where":
         import subprocess
         where = Path(args[1]) if len(args) > 1 and not args[1].startswith("--") else Path.cwd()
         top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=where if where.is_dir() else where.parent,
                              capture_output=True, text=True).stdout.strip()
-        save(); print(json.dumps({"project": {"prefix": "fl", "kind": "linked" if state.get("linked", False) else "in-tree", "linked": state.get("linked", False),
-                                              "registered": True, "records": top}})); sys.exit(0)
+        linked = state.get("linked", False)
+        records = state.get("records")
+        kind = "linked" if linked else "detached" if records else "in-tree"
+        save(); print(json.dumps({"project": {"prefix": "fl", "kind": kind, "linked": linked,
+                                              "registered": True, "records": records or top}})); sys.exit(0)
     if cmd == "note":
         if chr(10) in args[2]:
             save(); print(json.dumps({"error": "note text must be a single line"})); sys.exit(1)
@@ -163,11 +180,15 @@ def task_record(**extra):
     return r
 
 
+def notes(*texts):
+    return [{"text": text, "at": f"2026-10-15T00:00:{i:02d}Z", "by": "main"} for i, text in enumerate(texts)]
+
+
 @pytest.fixture
 def state(tmp_path):
     """The fakes' shared state; tests seed it and read it back."""
     path = tmp_path / "state.json"
-    path.write_text(json.dumps({"record": task_record(), "entries": {}, "calls": [], "files_root": str(tmp_path / "files"),
+    path.write_text(json.dumps({"record": task_record(notes=notes("gate: scoped")), "entries": {}, "calls": [], "files_root": str(tmp_path / "files"),
                                 "owners": {OWNER: "todo"}}))
     return path
 
@@ -266,6 +287,139 @@ def test_ask_posts_the_question_and_prints_its_id(repo, fake_bin, state):
     assert ["relay", "inbox", "ask", "--file"] == s["calls"][-1][:4]
     assert f"flow-gate take fl-000001 {qid}" in out
     assert f"resume in {repo}" in out
+
+
+@pytest.fixture
+def linked_plan(repo):
+    path = repo / "docs" / "plans" / "x.md"
+    path.parent.mkdir()
+    path.write_text("# plan\n")
+    return path.relative_to(repo).as_posix()
+
+
+def step(status="todo", *history):
+    return task_record(id="fl-000002", parent="fl-000001", process="direct", status=status, notes=notes(*history))
+
+
+def assert_ask_preserves_records(before, after, posts=0):
+    for key in ("record", "children", "files"):
+        assert before.get(key) == after.get(key)
+    calls = after["calls"][len(before["calls"]):]
+    assert all(call[1] in ("show", "where") for call in calls if call[0] == "tasks")
+    assert [call[:3] for call in calls if call[0] == "relay"] == [["relay", "inbox", "ask"]] * posts
+    assert len(after["entries"]) == len(before["entries"]) + posts
+
+
+@pytest.mark.parametrize("gate,history,child,expected,detail", [
+    ("designed", ["gate: scoped"], step("done"), 3, "child fl-000002 is done"),
+    ("designed", ["gate: scoped — adopted"], "missing", 1, "tasks show fl-000002"),
+    ("planned", ["gate: scoped"], step("todo", "gate: scoped"), 3, "predecessor designed"),
+    ("planned", ["gate: scoped", "gate: designed x"], None, 3, "without step children"),
+    ("planned", ["gate: scoped", "gate: designed x"], step(), 3, "child fl-000002 has no gate notes"),
+    ("planned", ["gate: scoped", "gate: designed x"], step("dropped", "gate: implementing w"), 0, "planned"),
+    ("planned", ["gate: scoped", "gate: designed x"], step("doing", "gate: scoped", "gate: implementing w"), 0, "implementing"),
+])
+@pytest.mark.parametrize("dry_run", [False, True], ids=["post", "dry-run"])
+def test_ask_preflight_projects_the_record(repo, fake_bin, state, linked_plan, gate, history, child, expected, detail, dry_run):
+    children = {} if child is None else {"fl-000002": None if child == "missing" else child}
+    seed(state, record=task_record(plan=linked_plan, notes=notes(*history)), children=children)
+    before = read_state(state)
+    artifact = linked_plan if gate == "planned" else "docs/specs/x.md"
+    args = ["ask", "fl-000001", gate, "--artifact", artifact]
+    code, out, err = run_gate(*args, *(["--dry-run"] if dry_run else []))
+    assert code == expected, (out, err)
+    assert_ask_preserves_records(before, read_state(state), posts=int(code == 0 and not dry_run))
+    if code:
+        assert detail in out + err
+    elif dry_run:
+        assert out.split()[-1] == detail
+
+
+@pytest.mark.parametrize("gate", ["designed", "planned"])
+def test_ask_prediction_matches_take_using_the_canonical_receipt(repo, fake_bin, state, linked_plan, gate, monkeypatch):
+    before_gates = ["gate: scoped — adopted", "review: spec round 2 — verdict: revise; findings: requested 1; reviewer: human"]
+    children = {}
+    if gate == "planned":
+        before_gates += ["gate: designed spec.md", "review: plan round 2 — verdict: revise; findings: requested 1; reviewer: human"]
+        children = {"fl-000002": step("todo", "gate: scoped")}
+    seed(state, record=task_record(notes=notes(*before_gates), plan=linked_plan),
+         children=children, selector="000001")
+    before = read_state(state)
+    # Both routes must use FLOW_GATE_TASKS, irrespective of the state override.
+    monkeypatch.setenv("FLOW_STATE_TASKS", str(repo / "wrong-tasks"))
+    artifact = linked_plan if gate == "planned" else "docs/specs/x.md"
+    args = ["ask", "000001", gate, "--artifact", artifact]
+    code, out, err = run_gate(*args, "--dry-run")
+    assert code == 0, err
+    assert out.split() == ["fl-000001", gate, blob_of(repo, artifact), gate]
+    after_dry = read_state(state)
+    assert_ask_preserves_records(before, after_dry)
+    predicted = out.split()[-1]
+    code, out, err = run_gate(*args)
+    assert code == 0, err
+    assert_ask_preserves_records(after_dry, read_state(state), posts=1)
+    qid = out.split()[0]
+    assert read_state(state)["entries"][qid]["question"]["context"]["taskId"] == "fl-000001"
+    assert run_gate("answer", qid, "accept")[0] == 0
+    monkeypatch.setenv("FLOW_STATE_TASKS", str(fake_bin / "tasks"))
+    command = next(part for part in out.split("`") if part.startswith("flow-gate take "))
+    code, out, err = run_gate(*shlex.split(command)[1:])
+    assert code == 0, err
+    assert out.splitlines()[-1].split()[0] == predicted
+    after_take = read_state(state)
+    assert after_take["entries"][qid]["state"] == "consumed"
+    kind = "spec" if gate == "designed" else "plan"
+    assert any(file["name"] == f"round-{kind}-3.json" for file in after_take["files"])
+
+
+@pytest.mark.parametrize("case,expected,detail", [
+    ("alias", 0, ""),
+    ("detached", 0, ""),
+    ("same-bytes", 3, "linked spec"),
+    ("no-link", 3, "no spec link"),
+    ("missing-linked-file", 1, "linked spec"),
+    ("bad-inventory", 1, "inventory"),
+    ("binding-error", 1, "cannot bind"),
+])
+@pytest.mark.parametrize("dry_run", [False, True], ids=["post", "dry-run"])
+def test_ask_preflight_binds_the_inventory_path(repo, fake_bin, state, tmp_path, case, expected, detail, dry_run):
+    original = repo / "docs/specs/x.md"
+    artifact = "docs/specs/x.md"
+    if case == "alias":
+        alias = tmp_path / "worktree-alias"
+        alias.symlink_to(repo, target_is_directory=True)
+        artifact = str(alias / artifact)
+    elif case == "detached":
+        records = tmp_path / "records"
+        path = records / artifact
+        path.parent.mkdir(parents=True)
+        init_repo(records)
+        path.write_bytes(original.read_bytes())
+        seed(state, records=str(records))
+        artifact = str(path)
+    elif case == "same-bytes":
+        (repo / "copy.md").write_bytes(original.read_bytes())
+        artifact = "copy.md"
+    elif case in ("no-link", "missing-linked-file"):
+        task = read_state(state)["record"]
+        task["spec"] = None if case == "no-link" else "docs/specs/missing.md"
+        seed(state, record=task)
+    elif case == "bad-inventory":
+        seed(state, inventory=[])
+    else:
+        # A linked path outside a Git repository cannot bind a live revision.
+        records = tmp_path / "unversioned"
+        path = records / artifact
+        path.parent.mkdir(parents=True)
+        path.write_bytes(original.read_bytes())
+        seed(state, records=str(records))
+        artifact = str(path)
+    before = read_state(state)
+    code, out, err = run_gate("ask", "fl-000001", "designed", "--artifact", artifact,
+                              *(["--dry-run"] if dry_run else []))
+    assert code == expected, (out, err)
+    assert detail in out + err
+    assert_ask_preserves_records(before, read_state(state), posts=int(code == 0 and not dry_run))
 
 
 def test_in_process_tool_subprocesses_use_the_private_environment(repo, fake_bin, isolated_process_env, monkeypatch):

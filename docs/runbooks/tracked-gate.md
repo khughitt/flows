@@ -27,13 +27,13 @@ tasks init --prefix demo
 record=$(tasks add "Demonstrate a gate" --process direct --json)
 id=$(echo "$record" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
 note="gate: scoped — adopted"
-"$flows_bin/flow-state" check "$note"
+"$flows_bin/flow-state" check "$id" "$note"
 tasks note "$id" "$note"
 "$flows_bin/flow-state" "$id" --json
 REPLAY
 )
 ```
 
-Look for `gate scoped` from the grammar check, then `"state": "scoped"` and an
-empty inconsistency in the final JSON. The first result checks the text. The
+Look for `scoped` from the pre-write check, then `"state": "scoped"` and an
+empty inconsistency in the final JSON. The first result predicts the state. The
 second derives the state from the note stored on the generated task.

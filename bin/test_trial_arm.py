@@ -1,10 +1,13 @@
 import datetime as dt
 import importlib.machinery
 import importlib.util
+import re
 import sys
 from pathlib import Path
 
 import pytest
+
+from flows import gate_state
 
 SCRIPT = Path(__file__).with_name("trial-arm")
 loader = importlib.machinery.SourceFileLoader("trial_arm", str(SCRIPT))
@@ -48,13 +51,15 @@ IN = "2026-10-06T10:00:00Z"
 LATER = "2026-12-01T10:00:00Z"
 
 
-def rec(tid, *, parent=None, process="direct", status="doing", notes=()):
+def rec(tid, *, parent=None, process="direct", status="doing", notes=(), step=None):
     task = {"id": tid, "title": tid, "status": status, "notes": [
         {"at": at, "by": "main", "text": text} for at, text in notes]}
     if process is not None:
         task["process"] = process
     if parent is not None:
         task["parent"] = parent
+    if step is not None:
+        task["step"] = step
     return task
 
 
@@ -102,12 +107,14 @@ def test_refuse_overlap_on_a_literal_project(tmp_path):
         ta.refuse_overlap(ta.overlapping_pairs(trials), IDENTITY)
 
 
-def test_trial_for_is_active_from_enroll_start_through_close_by(tmp_path):
+def test_trial_for_governs_from_enroll_start_through_read_on(tmp_path):
     trials = [TRIAL]
     assert ta.trial_for(trials, "tack", dt.date(2026, 10, 4), IDENTITY) is None
     assert ta.trial_for(trials, "tack", dt.date(2026, 10, 5), IDENTITY) is TRIAL
     assert ta.trial_for(trials, "obs", dt.date(2027, 1, 10), IDENTITY) is TRIAL
-    assert ta.trial_for(trials, "tack", dt.date(2027, 1, 11), IDENTITY) is None
+    assert ta.trial_for(trials, "tack", dt.date(2027, 1, 11), IDENTITY) is TRIAL
+    assert ta.trial_for(trials, "obs", dt.date(2027, 2, 16), IDENTITY) is TRIAL
+    assert ta.trial_for(trials, "tack", dt.date(2027, 2, 17), IDENTITY) is None
     assert ta.trial_for(trials, "relay", dt.date(2026, 10, 6), IDENTITY) is None
 
 
@@ -145,6 +152,17 @@ def test_gates_past_scoped_ignores_scoped():
     assert ta.gates_past_scoped(task) == ["implementing"]
     assert ta.gated(rec("tack-000002", notes=[(IN, "gate: scoped — adopted")])) is True
     assert ta.gates_past_scoped(rec("tack-000003", notes=[(IN, "gate: scoped — adopted")])) == []
+
+
+def test_a_deferred_child_review_is_read_by_its_state_alone():
+    """The planned-child route's verified gate changes no trial reading: gated() and the
+    treatment read the gate's state, never its review field."""
+    deferred = ("gate: verified tree:" + "a" * 40 + " — checks: just test-one 3 passed; "
+                "review: deferred to tack-0a0b0c; reviewer: none")
+    task = rec("tack-000001", notes=[(IN, "gate: scoped — step of tack-0a0b0c plan"),
+                                     (IN, "gate: implementing .worktrees/tack-0a0b0c"), (IN, deferred)])
+    assert ta.gated(task) is True
+    assert ta.gates_past_scoped(task) == ["implementing", "verified"]
 
 
 def test_units_climb_through_parents_with_process_only():
@@ -445,7 +463,17 @@ elif cmd == "show":
     if args[0] in os.environ.get("FAKE_TASKS_BAD_SHOW", "").split(","):
         print("not json")
         sys.exit(0)
-    print(json.dumps({"task": data[args[0]]}))
+    wanted = args[0]
+    prefix, sep, rest = wanted.partition("-")
+    aliases = json.loads(os.environ.get("FAKE_TASKS_ALIASES", "{}"))
+    if sep and prefix in aliases:
+        wanted = aliases[prefix] + "-" + rest
+    elif not sep:
+        wanted = next((i for i in data if i.partition("-")[2] == wanted), wanted)
+    if wanted not in data:
+        print(json.dumps({"error": {"kind": "task_not_found", "detail": f"task {args[0]} not found"}}), file=sys.stderr)
+        sys.exit(1)
+    print(json.dumps({"task": data[wanted]}))
 elif cmd == "note":
     data[args[0]]["notes"].append({"at": "2026-10-06T12:00:00Z", "by": "main", "text": args[1]})
     json.dump(data, open(store, "w"))
@@ -531,11 +559,12 @@ def test_main_lookup_writes_the_notes_through_tasks(fake_tasks, tmp_path, capsys
     assert notes[-2:] == [f"trial: {T} — enrolled — flow on", f"arm: {T} — unit {root} — flow on"]
 
 
-def test_main_outside_any_trial_touches_nothing(fake_tasks, tmp_path, capsys):
-    tasks = fake_tasks()
-    code = ta.main(["relay-000001"], tasks=tasks, trials_dir=trials_dir(tmp_path), today=dt.date(2026, 10, 6))
-    assert (code, capsys.readouterr().out.strip()) == (0, "not enrolled: no trial for relay")
-    assert [call[0] for call in calls(fake_tasks)] == ["resolve"]
+def test_main_outside_any_trial_writes_nothing(tmp_path, capsys):
+    store = Store(rec("relay-000001", notes=[(IN, "started")]))
+    code = ta.main(["relay-000001"], tasks=store, flow=store, trials_dir=trials_dir(tmp_path),
+                   default_file=default_arm(tmp_path, "off"), today=dt.date(2026, 10, 6))
+    assert (code, capsys.readouterr().out.strip()) == (0, "not enrolled: no trial for relay — flow off (default; scope: code)")
+    assert [call[0] for call in store.calls] == ["show", "resolve", "flow-state"]
 
 
 def test_main_strips_trailing_periods(fake_tasks, tmp_path, capsys):
@@ -546,11 +575,11 @@ def test_main_strips_trailing_periods(fake_tasks, tmp_path, capsys):
 
 
 def test_main_exit_codes(fake_tasks, tmp_path, capsys):
-    tasks = fake_tasks()
+    tasks = fake_tasks(rec("tack-000001", notes=[(IN, "started")]))
     assert ta.main(["tack-ffffff"], tasks=tasks, trials_dir=trials_dir(tmp_path), today=dt.date(2026, 10, 6)) == 1
     d = trials_dir(tmp_path)
     (d / "b.md").write_text(TRIAL_TEXT.replace("id: flow-trial-1", "id: flow-trial-2"))
-    assert ta.main(["tack-ffffff"], tasks=tasks, trials_dir=d, today=dt.date(2026, 10, 6)) == 2
+    assert ta.main(["tack-000001"], tasks=tasks, trials_dir=d, today=dt.date(2026, 10, 6)) == 2
 
 
 def test_the_client_forces_json_when_pretty_output_is_configured(fake_tasks, tmp_path, monkeypatch, capsys):
@@ -751,6 +780,16 @@ def test_compliance_and_status_lines_flag_a_halt():
     assert any("docs/trials.md#halt" in line for line in lines if line.startswith("halt:"))
 
 
+def test_trial_status_reflows_summary_and_rows_at_narrow_width():
+    units = [{"root": "tack-000001", "arm": "on", "state": "done",
+              "treated": True, "compliant": True}]
+    lines = ta.status_lines(TRIAL, {"as_of": "2026-11-20", "units": units}, width=32)
+    assert lines[0].startswith(TRIAL.id)
+    assert any("tack-000001" in line for line in lines)
+    assert any("1 compliant" in line for line in lines)
+    assert all(len(line) <= 32 for line in lines)
+
+
 def test_main_census_reads_every_trial_project(fake_tasks, tmp_path, capsys):
     tack_root, obs_root = pick("on"), pick("off", prefix="obs")
     tasks = fake_tasks(enrolled(tack_root, "on", (LATER, "done")),
@@ -790,13 +829,13 @@ def test_malformed_frontmatter_raises_trial_error(front):
         ta.parse_trial(f"---\n{front}\n---\n", "fixture")
 
 
-def test_the_script_runs_where_yaml_cannot_be_imported(fake_tasks, tmp_path, monkeypatch):
-    fake_tasks()
-    monkeypatch.setenv("TRIAL_ARM_TASKS", str(tmp_path / "tasks"))
+def test_the_script_runs_where_yaml_cannot_be_imported(tmp_path):
     code = ("import sys, runpy; sys.modules['yaml'] = None; sys.argv = ['trial-arm', 'relay-000001']; "
             f"runpy.run_path({str(SCRIPT)!r}, run_name='__main__')")
-    r = subprocess.run([sys.executable, "-c", code], text=True, capture_output=True)
-    assert (r.returncode, r.stdout.strip()) == (0, "not enrolled: no trial for relay"), r.stderr
+    r = run_script(tmp_path, ["-c", code], rec("relay-000001", notes=[(IN, "started")]))
+    shipped = ta.load_default(ta.DEFAULT_ARM)
+    assert (r.returncode, r.stdout.strip()) == (
+        0, f"not enrolled: no trial for relay — flow {shipped.arm} (default; scope: code)"), r.stderr
 
 
 def write_exe(tmp_path, body):
@@ -810,7 +849,7 @@ def test_main_exits_2_when_tasks_prints_non_json(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     tasks = ta.Tasks(write_exe(tmp_path, "echo not json\n"))
     assert ta.main(["tack-ffffff"], tasks=tasks, trials_dir=trials_dir(tmp_path), today=dt.date(2026, 10, 6)) == 2
-    assert "tasks resolve" in capsys.readouterr().err
+    assert "tasks show output for tack-ffffff" in capsys.readouterr().err
 
 
 def test_main_exits_2_when_tasks_json_lacks_fields(tmp_path, monkeypatch, capsys):
@@ -981,23 +1020,26 @@ def test_main_refuses_overlapping_tack_and_hq_trials(fake_tasks, tmp_path, monke
     renamed(monkeypatch)
     d = trials_dir(tmp_path)
     (d / "b.md").write_text(other_trial("hq"))
-    assert ta.main(["relay-000001"], tasks=fake_tasks(), trials_dir=d, today=dt.date(2026, 10, 6)) == 2
+    tasks = fake_tasks(rec("relay-000001", notes=[(IN, "started")]))
+    assert ta.main(["relay-000001"], tasks=tasks, trials_dir=d, today=dt.date(2026, 10, 6)) == 2
     assert "overlap on ['hq']" in capsys.readouterr().err
 
 
-def test_main_loads_disjoint_tack_and_hq_trials_without_resolving_hq(fake_tasks, tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("FAKE_TASKS_LIVE", "tack,obs,relay")
+def test_main_loads_disjoint_tack_and_hq_trials_without_resolving_hq(tmp_path, capsys):
+    store = Store(rec("relay-000001", notes=[(IN, "started")]), live=("tack", "obs", "relay"))
     d = trials_dir(tmp_path)
     (d / "b.md").write_text(other_trial("hq", disjoint=True))
-    assert ta.main(["relay-000001"], tasks=fake_tasks(), trials_dir=d, today=dt.date(2026, 10, 6)) == 0
-    assert capsys.readouterr().out.strip() == "not enrolled: no trial for relay"
-    assert all("hq" not in call for call in calls(fake_tasks))
+    assert ta.main(["relay-000001"], tasks=store, flow=store, trials_dir=d, default_file=default_arm(tmp_path, "off"),
+                   today=dt.date(2026, 10, 6)) == 0
+    assert capsys.readouterr().out.strip() == "not enrolled: no trial for relay — flow off (default; scope: code)"
+    assert all("hq" not in call for call in store.calls)
 
 
 def test_main_refuses_an_overlapping_pair_with_an_unresolvable_prefix(fake_tasks, tmp_path, capsys):
     d = trials_dir(tmp_path)
     (d / "b.md").write_text(other_trial("zz"))
-    assert ta.main(["relay-000001"], tasks=fake_tasks(), trials_dir=d, today=dt.date(2026, 10, 6)) == 2
+    tasks = fake_tasks(rec("relay-000001", notes=[(IN, "started")]))
+    assert ta.main(["relay-000001"], tasks=tasks, trials_dir=d, today=dt.date(2026, 10, 6)) == 2
     assert "project zz does not resolve" in capsys.readouterr().err
 
 
@@ -1022,14 +1064,14 @@ def with_closed_overlapping_pair(tmp_path):
     return d
 
 
-def test_a_closed_overlapping_pair_never_blocks_a_lookup_or_status_of_an_active_trial(fake_tasks, tmp_path,
-                                                                                      capsys):
+def test_a_closed_overlapping_pair_never_blocks_a_lookup_or_status_of_an_active_trial(tmp_path, capsys):
     d = with_closed_overlapping_pair(tmp_path)
-    tasks = fake_tasks()
-    assert ta.main(["relay-000001"], tasks=tasks, trials_dir=d, today=dt.date(2026, 10, 6)) == 0
-    assert capsys.readouterr().out.strip() == "not enrolled: no trial for relay"
-    assert ta.main(["status", T], tasks=tasks, trials_dir=d, today=dt.date(2026, 10, 6)) == 0
-    assert all("zz" not in call for call in calls(fake_tasks))
+    store = Store(rec("relay-000001", notes=[(IN, "started")]))
+    assert ta.main(["relay-000001"], tasks=store, flow=store, trials_dir=d, default_file=default_arm(tmp_path, "off"),
+                   today=dt.date(2026, 10, 6)) == 0
+    assert capsys.readouterr().out.strip() == "not enrolled: no trial for relay — flow off (default; scope: code)"
+    assert ta.main(["status", T], tasks=store, trials_dir=d, today=dt.date(2026, 10, 6)) == 0
+    assert all("zz" not in call for call in store.calls)
 
 
 def test_a_closed_overlapping_pair_never_blocks_a_census_of_another_trial(fake_tasks, tmp_path, capsys):
@@ -1047,15 +1089,17 @@ def test_a_census_of_a_trial_in_the_closed_pair_still_refuses_its_unresolvable_p
 
 def test_main_on_a_flows_task_refuses_when_a_listed_prefix_cannot_resolve(fake_tasks, tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("FAKE_TASKS_LIVE", "obs,flows")
-    assert ta.main(["flows-000001"], tasks=fake_tasks(), trials_dir=trials_dir(tmp_path),
+    assert ta.main(["flows-000001"], tasks=fake_tasks(rec("flows-000001")), trials_dir=trials_dir(tmp_path),
                    today=dt.date(2026, 10, 6)) == 2
     assert "project tack does not resolve" in capsys.readouterr().err
 
 
-def test_main_on_an_unregistered_prefix_is_not_enrolled(fake_tasks, tmp_path, capsys):
+def test_main_on_an_unregistered_prefix_is_not_enrolled(tmp_path, capsys):
     for arg, prefix in (("zz-000001", "zz"), ("4f2a9c", "4f2a9c")):
-        assert ta.main([arg], tasks=fake_tasks(), trials_dir=trials_dir(tmp_path), today=dt.date(2026, 10, 6)) == 0
-        assert capsys.readouterr().out.strip() == f"not enrolled: no trial for {prefix}"
+        store = Store(rec(arg, notes=[(IN, "started")]))
+        assert ta.main([arg], tasks=store, flow=store, trials_dir=trials_dir(tmp_path),
+                       default_file=default_arm(tmp_path, "on"), today=dt.date(2026, 10, 6)) == 0
+        assert capsys.readouterr().out.strip() == f"not enrolled: no trial for {prefix} — flow on (default; scope: code)"
 
 
 def test_trial_records_put_ids_parents_and_note_units_in_trial_form():
@@ -1175,3 +1219,547 @@ def test_main_census_on_a_host_without_the_alias_exits_2(fake_tasks, tmp_path, m
     monkeypatch.setenv("FAKE_TASKS_LIVE", "hq,obs")
     assert ta.main(["census", T], tasks=fake_tasks(), trials_dir=trials_dir(tmp_path), today=dt.date(2027, 2, 20)) == 2
     assert "project tack does not resolve" in capsys.readouterr().err
+
+
+# --- routing: the default arm, ongoing flow work and the trial through read_on ---
+
+class Store:
+    """Task records in memory, answering as tasks and as flow-state (whose derivation it runs),
+    so routing tests start no subprocess."""
+
+    def __init__(self, *records, live=("tack", "obs", "relay", "flows")):
+        self.data = {r["id"]: r for r in records}
+        self.live = live
+        self.calls = []
+
+    def resolve(self, inputs):
+        self.calls.append(("resolve", *inputs))
+        return {p: {"input": p, "status": "resolved", "prefix": p} if p in self.live
+                else {"input": p, "status": "unregistered", "prefix": p} for p in inputs}
+
+    def records(self, prefix):
+        self.calls.append(("list", prefix))
+        return {i: r for i, r in self.data.items() if ta._prefix(i) == prefix}
+
+    def show(self, task_id):
+        self.calls.append(("show", task_id))
+        if "-" not in task_id:
+            task_id = next((i for i in self.data if i.partition("-")[2] == task_id), task_id)
+        if task_id not in self.data:
+            raise ta.MissingTask(task_id)
+        return self.data[task_id]
+
+    def note(self, task_id, text):
+        self.calls.append(("note", task_id, text))
+        self.data[task_id]["notes"].append({"at": LATER, "by": "main", "text": text})
+
+    def judge(self, task_id):
+        self.calls.append(("flow-state", task_id))
+        record = self.data[task_id]
+        children = [r for r in self.data.values() if r.get("parent") == task_id]
+        d = gate_state.derive_parent(record, children) if children else gate_state.derive_leaf(record)
+        return ta.FlowWork(d.state, gate_state.passed_scoped(record))
+
+
+def default_arm(tmp_path, arm, scope="code"):
+    path = tmp_path / "default-arm.toml"
+    path.write_text(f'default = "{arm}"\nscope = "{scope}"\n')
+    return path
+
+
+def routing_word(line):
+    """The routing the session follows: the trial's arm or the line's `flow on|off`."""
+    m = re.search(r"\bflow (on|off)\b", line)
+    assert m, line
+    return f"flow {m.group(1)}"
+
+
+SHIPPED = ta.find_trial(ta.load_trials(ta.TRIALS), T)
+DAYS = (dt.date(2026, 12, 31), dt.date(2027, 1, 1), dt.date(2027, 2, 6), dt.date(2027, 2, 7))
+LATE = "2026-12-20T10:00:00Z"
+OFF_UNIT, ON_UNIT = pick("off"), pick("on")
+OFF_CHILD = "tack-f00001"
+
+
+def population():
+    """flow-trial-1's enrolled units, as registered, beside unenrolled work in and out of its projects."""
+    return Store(
+        enrolled(OFF_UNIT, "off"),
+        rec(OFF_CHILD, parent=OFF_UNIT, notes=[(LATER, "started")]),
+        enrolled(ON_UNIT, "on", (IN, "gate: scoped — adopted"), (IN, "gate: implementing .worktrees/on")),
+        rec("tack-e00001", notes=[(LATE, "started")]),
+        rec("relay-e00001", notes=[(LATE, "started")]),
+        *[rec(f"{p}-e00002", notes=[(LATE, "started"), (LATE, "gate: scoped — adopted"),
+                                     (LATE, "gate: implementing .worktrees/g")]) for p in ("tack", "relay")],
+        *[rec(f"{p}-e00003", process="planned", notes=[(LATE, "started"), (LATE, "gate: scoped — adopted"),
+                                                        (LATE, "gate: designed docs/s.md"),
+                                                        (LATE, "gate: planned docs/p.md")]) for p in ("tack", "relay")],
+        *[rec(f"{p}-e00004", parent=f"{p}-e00003", step="Task 1: first step",
+              notes=[(LATE, "started"), (LATE, f"gate: scoped — step of {p}-e00003 plan")]) for p in ("tack", "relay")],
+        *[rec(f"{p}-e00006", parent=f"{p}-e00003", notes=[(LATE, "started")]) for p in ("tack", "relay")],
+        *[rec(f"{p}-e00005", notes=[(LATE, "started"), (LATE, "gate: scoped — adopted")]) for p in ("tack", "relay")],
+    )
+
+
+def route(store, task_id, today, default, tmp_path, capsys):
+    code = ta.main([task_id], tasks=store, flow=store, trials_dir=ta.TRIALS,
+                   default_file=default_arm(tmp_path, default), today=today)
+    out = capsys.readouterr()
+    assert code == 0, out.err
+    return out.out.strip()
+
+
+def outside(prefix, today, task_id, unit=None):
+    """The reason a task the trial does not govern prints on `today`."""
+    if prefix == "tack" and today <= SHIPPED.read_on:
+        return f"unit {unit or task_id} first started 2026-12-20, outside enroll"
+    return f"no trial for {prefix}"
+
+
+def test_the_routing_days_bracket_close_by_and_read_on():
+    assert (SHIPPED.close_by, SHIPPED.read_on) == (DAYS[0], DAYS[2])
+
+
+def test_the_shipped_default_arm_is_valid_and_scoped_to_code():
+    shipped = ta.load_default(ta.DEFAULT_ARM)
+    assert shipped.arm in ("on", "off") and shipped.scope == "code"
+
+
+@pytest.mark.parametrize("default", ["on", "off"])
+@pytest.mark.parametrize("today", DAYS)
+@pytest.mark.parametrize("task_id", [OFF_UNIT, OFF_CHILD])
+def test_an_enrolled_off_unit_and_its_child_stay_off_through_read_on(task_id, today, default, tmp_path, capsys):
+    line = route(population(), task_id, today, default, tmp_path, capsys)
+    if today <= SHIPPED.read_on:
+        assert line == f"{T}: flow off (unit {OFF_UNIT})"
+        assert routing_word(line) == "flow off"
+    else:
+        assert line == f"not enrolled: no trial for tack — flow {default} (default; scope: code)"
+        assert routing_word(line) == f"flow {default}"
+
+
+@pytest.mark.parametrize("default", ["on", "off"])
+@pytest.mark.parametrize("today", DAYS)
+def test_an_enrolled_on_unit_stays_on_and_continues_after_read_on(today, default, tmp_path, capsys):
+    line = route(population(), ON_UNIT, today, default, tmp_path, capsys)
+    if today <= SHIPPED.read_on:
+        assert line == f"{T}: flow on (unit {ON_UNIT})"
+    else:
+        assert line == "not enrolled: no trial for tack — flow on (continuing: implementing)"
+    assert routing_word(line) == "flow on"
+
+
+@pytest.mark.parametrize("default", ["on", "off"])
+@pytest.mark.parametrize("today", DAYS)
+@pytest.mark.parametrize("task_id", ["tack-e00001", "relay-e00001"])
+def test_unenrolled_work_in_and_out_of_trial_projects_follows_the_default(task_id, today, default, tmp_path, capsys):
+    line = route(population(), task_id, today, default, tmp_path, capsys)
+    reason = outside(ta._prefix(task_id), today, task_id)
+    assert line == f"not enrolled: {reason} — flow {default} (default; scope: code)"
+    assert routing_word(line) == f"flow {default}"
+
+
+@pytest.mark.parametrize("default", ["on", "off"])
+@pytest.mark.parametrize("today", DAYS)
+@pytest.mark.parametrize("prefix", ["tack", "relay"])
+def test_unenrolled_work_gated_past_scoped_continues_under_flow(prefix, today, default, tmp_path, capsys):
+    task_id = f"{prefix}-e00002"
+    line = route(population(), task_id, today, default, tmp_path, capsys)
+    assert line == f"not enrolled: {outside(prefix, today, task_id)} — flow on (continuing: implementing)"
+    assert routing_word(line) == "flow on"
+
+
+@pytest.mark.parametrize("default", ["on", "off"])
+@pytest.mark.parametrize("today", DAYS)
+@pytest.mark.parametrize("prefix", ["tack", "relay"])
+def test_a_step_of_a_planned_parent_gated_past_scoped_continues_under_flow(prefix, today, default, tmp_path, capsys):
+    task_id, parent = f"{prefix}-e00004", f"{prefix}-e00003"
+    line = route(population(), task_id, today, default, tmp_path, capsys)
+    assert line == f"not enrolled: {outside(prefix, today, task_id, unit=parent)} — flow on (continuing: planned)"
+    assert routing_word(line) == "flow on"
+
+
+@pytest.mark.parametrize("default", ["on", "off"])
+@pytest.mark.parametrize("today", DAYS)
+@pytest.mark.parametrize("prefix", ["tack", "relay"])
+def test_unenrolled_work_with_only_a_scoped_gate_follows_the_default(prefix, today, default, tmp_path, capsys):
+    task_id = f"{prefix}-e00005"
+    line = route(population(), task_id, today, default, tmp_path, capsys)
+    assert line == f"not enrolled: {outside(prefix, today, task_id)} — flow {default} (default; scope: code)"
+    assert routing_word(line) == f"flow {default}"
+
+
+def test_a_child_of_a_direct_parent_does_not_continue_its_flow(tmp_path, capsys):
+    store = Store(rec("relay-e00010", notes=[(LATE, "started"), (LATE, "gate: scoped — adopted"),
+                                             (LATE, "gate: implementing .worktrees/d")]),
+                  rec("relay-e00011", parent="relay-e00010", notes=[(LATE, "started")]))
+    line = route(store, "relay-e00011", DAYS[1], "off", tmp_path, capsys)
+    assert line == "not enrolled: no trial for relay — flow off (default; scope: code)"
+
+
+def test_a_cancelled_gate_does_not_continue_flow(tmp_path, capsys):
+    store = Store(rec("relay-e00012", notes=[(LATE, "started"), (LATE, "gate: scoped — adopted"),
+                                             (LATE, "gate: implementing .worktrees/c"),
+                                             (LATE, "gate: implementing tree:zz")]))
+    line = route(store, "relay-e00012", DAYS[1], "off", tmp_path, capsys)
+    assert line == "not enrolled: no trial for relay — flow off (default; scope: code)"
+
+
+@pytest.mark.parametrize("arm", ["on", "off"])
+@pytest.mark.parametrize("dest", ["flows", "tack"])
+def test_protect_agrees_with_lookup_for_moved_unit_descendant_in_readout(arm, dest, tmp_path, capsys):
+    old, records = moved_unit(dest, arm)
+    store = Store(*records)
+    child = f"{dest}-d00003"
+    assert route(store, child, DAYS[1], "off", tmp_path, capsys) == f"{T}: flow {arm} (unit {old})"
+    assert ta.main(["protect", child], tasks=store, today=DAYS[1]) == 0
+    assert json.loads(capsys.readouterr().out) == {"protected": True}
+    assert not any(call[0] == "note" for call in store.calls)
+
+
+@pytest.mark.parametrize("today,writes", [(DAYS[0], True), (DAYS[1], False), (DAYS[2], False)])
+def test_trial_notes_are_written_through_close_by_and_never_after(today, writes, tmp_path, capsys):
+    store = population()
+    route(store, OFF_CHILD, today, "on", tmp_path, capsys)
+    route(store, "tack-e00001", today, "on", tmp_path, capsys)
+    noted = [call[1:] for call in store.calls if call[0] == "note"]
+    if writes:
+        assert noted == [(OFF_CHILD, f"arm: {T} — unit {OFF_UNIT} — flow off"),
+                         ("tack-e00001", f"trial: {T} — not enrolled: unit tack-e00001 first started 2026-12-20, outside enroll"),
+                         ("tack-e00001", f"arm: {T} — unit tack-e00001 — not enrolled")]
+    else:
+        assert noted == []
+
+
+@pytest.mark.parametrize("text,match", [
+    (None, "default-arm.toml is missing"),
+    ('default = "maybe"\nscope = "code"\n', "default must be on or off"),
+    ('default = "on"\nscope = "all"\n', "scope must be code"),
+    ('default = "on"\n', "must set exactly default and scope"),
+    ('default = "on"\nscope = "code"\nextra = 1\n', "must set exactly default and scope"),
+    ("default = on\n", "cannot read default-arm.toml"),
+])
+def test_a_missing_or_invalid_default_arm_stops_only_default_routing(text, match, tmp_path, capsys):
+    path = tmp_path / "default-arm.toml"
+    if text is not None:
+        path.write_text(text)
+
+    def run(task_id):
+        code = ta.main([task_id], tasks=population(), flow=population(), trials_dir=ta.TRIALS, default_file=path,
+                       today=DAYS[0])
+        out = capsys.readouterr()
+        return code, out.out.strip(), out.err
+
+    assert run(OFF_UNIT)[:2] == (0, f"{T}: flow off (unit {OFF_UNIT})")
+    assert run(ON_UNIT)[:2] == (0, f"{T}: flow on (unit {ON_UNIT})")
+    assert run("relay-e00002")[:2] == (0, "not enrolled: no trial for relay — flow on (continuing: implementing)")
+    code, out, err = run("relay-e00001")
+    assert (code, out) == (2, "") and match in err
+
+
+def run_script(tmp_path, args, *records):
+    """Run trial-arm in a subprocess against the fake tasks, with an environment built key by key."""
+    exe, store, log, home = tmp_path / "tasks", tmp_path / "store.json", tmp_path / "log.jsonl", tmp_path / "home"
+    exe.write_text(FAKE_TASKS)
+    exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+    store.write_text(json.dumps({r["id"]: r for r in records}))
+    log.write_text("")
+    home.mkdir()
+    env = {"PATH": os.environ["PATH"], "HOME": str(home), "TRIAL_ARM_TASKS": str(exe),
+           "FAKE_TASKS_STORE": str(store), "FAKE_TASKS_LOG": str(log)}
+    return subprocess.run([sys.executable, *args], cwd=tmp_path, text=True, capture_output=True, env=env)
+
+
+def test_the_script_asks_flow_state_whether_work_continues(tmp_path):
+    gated = rec("relay-e00002", notes=[(LATE, "started"), (LATE, "gate: scoped — adopted"),
+                                       (LATE, "gate: implementing .worktrees/g")])
+    r = run_script(tmp_path, [str(SCRIPT), "relay-e00002"], gated)
+    assert (r.returncode, r.stdout.strip()) == (
+        0, "not enrolled: no trial for relay — flow on (continuing: implementing)"), r.stderr
+
+
+def test_the_script_continues_a_step_of_an_inconsistent_planned_parent(tmp_path):
+    """flow-state exits 3 on the parent (the fake shows no children); its state still routes."""
+    parent = rec("relay-e00003", process="planned", notes=[(LATE, "started"), (LATE, "gate: scoped — adopted"),
+                                                           (LATE, "gate: planned docs/p.md")])
+    step = rec("relay-e00004", parent="relay-e00003", step="Task 1: first step",
+               notes=[(LATE, "started"), (LATE, "gate: scoped — step")])
+    r = run_script(tmp_path, [str(SCRIPT), "relay-e00004"], parent, step)
+    assert (r.returncode, r.stdout.strip()) == (
+        0, "not enrolled: no trial for relay — flow on (continuing: planned)"), r.stderr
+
+
+def test_the_script_exits_2_when_flow_state_cannot_judge(tmp_path):
+    r = run_script(tmp_path, [str(SCRIPT), "relay-e0000f"], {"id": "relay-e0000f", "notes": []})
+    assert r.returncode == 2 and "flow-state relay-e0000f" in r.stderr
+
+
+@pytest.mark.parametrize("task_id", ["relay-e0000f", "tack-e0000f", "e0000f"])
+def test_the_script_exits_1_for_a_task_tasks_cannot_find(task_id, tmp_path):
+    r = run_script(tmp_path, [str(SCRIPT), task_id], rec("relay-000001", notes=[(IN, "started")]))
+    assert (r.returncode, r.stdout) == (1, ""), r.stderr
+    assert f"no task {task_id}" in r.stderr
+
+
+def test_the_script_exits_2_for_an_id_tasks_cannot_resolve(tmp_path):
+    exe = tmp_path / "bin" / "tasks"
+    exe.parent.mkdir()
+    exe.write_text("#!/bin/sh\necho '{\"error\": {\"kind\": \"unresolvable_id\", \"detail\": \"no project zz\"}}' >&2\nexit 1\n")
+    exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {"PATH": os.environ["PATH"], "HOME": str(home), "TRIAL_ARM_TASKS": str(exe)}
+    r = subprocess.run([sys.executable, str(SCRIPT), "zz-000001"], cwd=tmp_path, text=True, capture_output=True, env=env)
+    assert r.returncode == 2 and "unresolvable_id" in r.stderr
+
+
+@pytest.mark.parametrize("default", ["on", "off"])
+@pytest.mark.parametrize("today", DAYS)
+@pytest.mark.parametrize("prefix", ["tack", "relay"])
+def test_an_ordinary_child_of_a_gated_planned_parent_follows_the_default(prefix, today, default, tmp_path, capsys):
+    """Only a declared plan step (the tracker's step field) continues its parent's flow."""
+    task_id, parent = f"{prefix}-e00006", f"{prefix}-e00003"
+    line = route(population(), task_id, today, default, tmp_path, capsys)
+    assert line == f"not enrolled: {outside(prefix, today, task_id, unit=parent)} — flow {default} (default; scope: code)"
+    assert routing_word(line) == f"flow {default}"
+
+
+@pytest.mark.parametrize("today", DAYS)
+@pytest.mark.parametrize("task_id", [OFF_UNIT, OFF_CHILD, ON_UNIT])
+def test_a_short_id_routes_like_the_full_id(task_id, today, tmp_path, capsys):
+    full = route(population(), task_id, today, "on", tmp_path, capsys)
+    short = route(population(), task_id.partition("-")[2], today, "on", tmp_path, capsys)
+    assert short == full
+
+
+def second_trial(projects, enroll, close_by):
+    """A registration on `projects` with valid dates, enrolling over `enroll`."""
+    return closed_trial("flow-trial-2", projects, enroll, close_by)
+
+
+def test_overlap_counts_each_trial_through_its_read_on():
+    later = ta.parse_trial(second_trial("obs", "2027-01-20..2027-02-10", "2027-02-20"), "b")
+    assert TRIAL.close_by < later.enroll[0] <= TRIAL.read_on
+    assert ta.overlapping_pairs([TRIAL, later]) == [(TRIAL, later)]
+    after = ta.parse_trial(second_trial("obs", "2027-02-17..2027-02-20", "2027-02-28"), "c")
+    assert ta.overlapping_pairs([TRIAL, after]) == []
+
+
+def test_main_refuses_a_second_trial_opening_between_close_by_and_read_on(tmp_path, capsys):
+    d = trials_dir(tmp_path)
+    (d / "b.md").write_text(second_trial("obs", "2027-01-20..2027-02-10", "2027-02-20"))
+    store = Store(rec("obs-000001", notes=[("2027-01-21T00:00:00Z", "started")]))
+    assert ta.main(["obs-000001"], tasks=store, flow=store, trials_dir=d, default_file=default_arm(tmp_path, "off"),
+                   today=dt.date(2027, 1, 25)) == 2
+    assert "overlap on ['obs']" in capsys.readouterr().err
+
+
+# --- units across project moves (review round 2) ---
+
+OBS_ON, OBS_OFF = pick("on", "obs"), pick("off", "obs")
+
+
+def carried(old, new, arm, *, parent=None, process="planned", unit=None, decided=True):
+    """The tombstone `old` and the record `new` of a move, each carrying the trial notes recorded
+    before it, as `tasks move` copies them."""
+    unit = unit or old
+    notes = [(IN, "started"), *([(IN, f"trial: {T} — enrolled — flow {arm}")] if decided else []),
+             (IN, f"arm: {T} — unit {unit} — flow {arm}")]
+    tomb = rec(old, process=process, status="moved", notes=[*notes, (LATER, f"moved to {new}")])
+    tomb["moved_to"] = new
+    dest = rec(new, process=process, parent=parent, notes=[*notes, (LATER, f"moved from {old}")])
+    dest["moved_from"] = old
+    return tomb, dest
+
+
+def moved_unit(dest, arm):
+    """An enrolled obs unit moved to project `dest` with its descendants: the moved root, a child that
+    moved with it, and a child and grandchild created after the move."""
+    old = OBS_ON if arm == "on" else OBS_OFF
+    root = f"{dest}-d00001"
+    tomb, moved = carried(old, root, arm)
+    child_tomb, moved_child = carried("obs-c00002", f"{dest}-d00004", arm, parent=root, process="direct",
+                                      unit=old, decided=False)
+    child_tomb["parent"] = old
+    return old, [tomb, moved, child_tomb, moved_child,
+                 rec(f"{dest}-d00002", parent=root, process="planned", notes=[(LATE, "started")]),
+                 rec(f"{dest}-d00003", parent=f"{dest}-d00002", notes=[(LATE, "started")])]
+
+
+@pytest.mark.parametrize("arm", ["on", "off"])
+@pytest.mark.parametrize("today", DAYS)
+@pytest.mark.parametrize("dest", ["flows", "tack"])
+@pytest.mark.parametrize("member", ["d00001", "d00004", "d00002", "d00003"],
+                         ids=["moved root", "child moved with it", "child after the move", "grandchild"])
+def test_a_moved_unit_keeps_its_arm_for_its_root_and_every_descendant(member, dest, today, arm, tmp_path, capsys):
+    old, records = moved_unit(dest, arm)
+    other = "off" if arm == "on" else "on"
+    line = route(Store(*records), f"{dest}-{member}", today, other, tmp_path, capsys)
+    if today <= SHIPPED.read_on:
+        assert line == f"{T}: flow {arm} (unit {old})"
+    else:
+        assert line == f"not enrolled: no trial for {dest} — flow {other} (default; scope: code)"
+
+
+@pytest.mark.parametrize("arm", ["on", "off"])
+@pytest.mark.parametrize("dest", ["flows", "tack"])
+def test_protect_agrees_with_lookup_for_moved_unit_descendant_in_readout(arm, dest, tmp_path, capsys):
+    old, records = moved_unit(dest, arm)
+    store = Store(*records)
+    child = f"{dest}-d00003"
+    assert route(store, child, DAYS[1], "off", tmp_path, capsys) == f"{T}: flow {arm} (unit {old})"
+    assert ta.main(["protect", child], tasks=store, today=DAYS[1]) == 0
+    assert json.loads(capsys.readouterr().out) == {"protected": True}
+    assert not any(call[0] == "note" for call in store.calls)
+
+
+@pytest.mark.parametrize("today,writes", [(DAYS[0], True), (DAYS[1], False)])
+@pytest.mark.parametrize("dest", ["flows", "tack"])
+def test_a_descendant_of_a_moved_unit_records_its_membership_only_on_itself(dest, today, writes, tmp_path, capsys):
+    old, records = moved_unit(dest, "off")
+    store = Store(*records)
+    route(store, f"{dest}-d00003", today, "on", tmp_path, capsys)
+    noted = [call[1:] for call in store.calls if call[0] == "note"]
+    assert noted == ([(f"{dest}-d00003", f"arm: {T} — unit {old} — flow off")] if writes else [])
+
+
+def test_a_moved_unit_whose_root_decision_disagrees_exits_2(tmp_path, capsys):
+    old, records = moved_unit("flows", "off")
+    records[0]["notes"] = [n for n in records[0]["notes"] if not n["text"].startswith("trial:")]
+    store = Store(*records)
+    assert ta.main(["flows-d00002"], tasks=store, flow=store, trials_dir=ta.TRIALS,
+                   default_file=default_arm(tmp_path, "on"), today=DAYS[0]) == 2
+    assert "does not authenticate" in capsys.readouterr().err
+
+
+def test_a_moved_unit_whose_root_is_missing_exits_2(tmp_path, capsys):
+    old, records = moved_unit("flows", "off")
+    store = Store(*records[1:])
+    assert ta.main(["flows-d00002"], tasks=store, flow=store, trials_dir=ta.TRIALS,
+                   default_file=default_arm(tmp_path, "on"), today=DAYS[0]) == 2
+    assert f"trial unit root {old}" in capsys.readouterr().err
+
+
+def reparent(store, task_id, parent, today, tmp_path, capsys):
+    store.data[task_id]["parent"] = parent
+    store.calls.clear()
+    line = route(store, task_id, today, "on", tmp_path, capsys)
+    return line, [call[1:] for call in store.calls if call[0] == "note"]
+
+
+@pytest.mark.parametrize("moved", [False, True], ids=["created here", "moved here without membership"])
+@pytest.mark.parametrize("dest", ["tack", "flows"])
+def test_membership_recorded_after_a_move_follows_reparenting(dest, moved, tmp_path, capsys):
+    if dest == "tack":
+        on_unit = ON_UNIT
+        units = [enrolled(ON_UNIT, "on"), enrolled(OFF_UNIT, "off")]
+    else:
+        on_unit = OBS_ON
+        units = [*carried(OBS_ON, "flows-d00011", "on"), *carried(OBS_OFF, "flows-d00012", "off")]
+    on_parent, off_parent = (ON_UNIT, OFF_UNIT) if dest == "tack" else ("flows-d00011", "flows-d00012")
+    task = rec(f"{dest}-d00010", parent=on_parent, notes=[(LATE, "started")])
+    extra = []
+    if moved:
+        task["moved_from"] = "relay-d00010"
+        extra = [dict(rec("relay-d00010", status="moved", notes=[(LATE, "started")]), moved_to=task["id"])]
+    store = Store(*units, task, *extra)
+    first, first_notes = reparent(store, task["id"], on_parent, DAYS[0], tmp_path, capsys)
+    assert first == f"{T}: flow on (unit {on_unit})"
+    assert first_notes == [(task["id"], f"arm: {T} — unit {on_unit} — flow on")]
+    second, second_notes = reparent(store, task["id"], off_parent, DAYS[0], tmp_path, capsys)
+    # The move note names the physical root the task now runs under, as for any re-parenting.
+    assert second == f"{T}: flow off (moved from unit {on_unit} to unit {off_parent})"
+    assert second_notes == [(task["id"], f"arm: {T} — moved to unit {off_parent} — flow off")]
+
+
+def test_membership_carried_across_a_move_follows_a_later_reparenting(tmp_path, capsys):
+    tomb, task = carried(OBS_ON, "tack-d00013", "on", process="direct", unit=OBS_ON, decided=False)
+    task["parent"] = OFF_UNIT
+    store = Store(enrolled(OFF_UNIT, "off"), dict(rec(OBS_ON, status="moved", notes=[
+        (IN, "started"), (IN, f"trial: {T} — enrolled — flow on"), (IN, f"arm: {T} — unit {OBS_ON} — flow on")])), task)
+    line = route(store, "tack-d00013", DAYS[0], "on", tmp_path, capsys)
+    assert line == f"{T}: flow off (moved from unit {OBS_ON} to unit {OFF_UNIT})"
+
+
+@pytest.mark.parametrize("gated", [False, True])
+@pytest.mark.parametrize("today", DAYS)
+def test_an_unavailable_predecessor_never_blocks_routing(gated, today, tmp_path, capsys):
+    gates = [(LATE, "gate: scoped — adopted"), (LATE, "gate: implementing .worktrees/m")] if gated else []
+    task = rec("flows-d00020", notes=[(LATE, "started"), *gates])
+    task["moved_from"] = "zz-d00020"
+    line = route(Store(task), "flows-d00020", today, "off", tmp_path, capsys)
+    tail = "flow on (continuing: implementing)" if gated else "flow off (default; scope: code)"
+    assert line == f"not enrolled: no trial for flows — {tail}"
+
+
+@pytest.mark.parametrize("answer", [{"id": None}, {"id": ""}, {"id": 7}, {}, "x", None],
+                         ids=["null id", "empty id", "number id", "no id", "string", "null"])
+@pytest.mark.parametrize("today", [DAYS[0], DAYS[3]])
+def test_malformed_tasks_show_output_exits_2_naming_tasks_show(answer, today, tmp_path, capsys):
+    store = Store(rec("relay-000001"))
+    store.show = lambda task_id: answer
+    assert ta.main(["relay-000001"], tasks=store, flow=store, trials_dir=ta.TRIALS,
+                   default_file=default_arm(tmp_path, "off"), today=today) == 2
+    assert "tasks show output for relay-000001" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("prefix", ["tack", "flows"])
+def test_a_missing_parent_ends_the_unit_climb_in_any_project(prefix, tmp_path, capsys):
+    """As Tree.parent ignores a parent with no record, the climb outside the trial's projects stops there too."""
+    task = rec(f"{prefix}-d00030", parent=f"{prefix}-dfffff", notes=[(LATE, "started")])
+    line = route(Store(task), task["id"], DAYS[0], "off", tmp_path, capsys)
+    reason = (f"unit {prefix}-d00030 first started 2026-12-20, outside enroll" if prefix == "tack"
+              else "no trial for flows")
+    assert line == f"not enrolled: {reason} — flow off (default; scope: code)"
+
+
+def test_a_parent_cycle_outside_the_trials_projects_exits_2(tmp_path, capsys):
+    a = rec("flows-d00031", parent="flows-d00032", process="planned", notes=[(LATE, "started")])
+    b = rec("flows-d00032", parent="flows-d00031", process="planned", notes=[(LATE, "started")])
+    store = Store(a, b)
+    assert ta.main(["flows-d00031"], tasks=store, flow=store, trials_dir=ta.TRIALS,
+                   default_file=default_arm(tmp_path, "off"), today=DAYS[0]) == 2
+    assert "parent cycle: flows-d00031 -> flows-d00032 -> flows-d00031" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("member", ["d00001", "d00003"])
+def test_carried_trial_precedes_destination_trial(member, tmp_path, capsys):
+    registrations = trials_dir(tmp_path)
+    (registrations / "second.md").write_text(second_trial("flows", "2026-10-05..2026-11-29", "2027-01-10"))
+    old, records = moved_unit("flows", "off")
+    store = Store(*records)
+    assert ta.main([f"flows-{member}"], tasks=store, flow=store, trials_dir=registrations, today=DAYS[0]) == 0
+    assert capsys.readouterr().out.strip() == f"{T}: flow off (unit {old})"
+    assert not any(call[0] == "note" and "flow-trial-2" in call[2] for call in store.calls)
+
+
+def test_protect_missing_predecessor_is_a_data_error(capsys):
+    old, records = moved_unit("flows", "off")
+    store = Store(*records[1:])
+    assert ta.main(["protect", "flows-d00001"], tasks=store, today=DAYS[1]) == 2
+    assert old in capsys.readouterr().err
+    assert ta.main(["protect", old], tasks=store, today=DAYS[1]) == 1
+
+
+def test_malformed_carried_ancestor_id_names_parent(capsys):
+    _, records = moved_unit("flows", "on")
+    store = Store(*records)
+    store.data["flows-d00001"]["id"] = None
+    assert ta.main(["flows-d00003"], tasks=store, today=DAYS[0]) == 2
+    assert "tasks show output for flows-d00001" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("day", [DAYS[0], DAYS[2]])
+def test_moved_member_executes_destination_trial_arm_without_reenrollment(day, tmp_path, capsys):
+    registrations = trials_dir(tmp_path)
+    (registrations / "second.md").write_text(other_trial("flows"))
+    old, records = moved_unit("flows", "off")
+    parent = next(f"flows-{i:06x}" for i in range(50) if ta.arm_of("flow-trial-2", f"flows-{i:06x}") == "on")
+    records[1]["parent"] = parent
+    store = Store(*records, rec(parent, process="planned", notes=[
+        (IN, "started"), (IN, "trial: flow-trial-2 — enrolled — flow on"),
+        (IN, f"arm: flow-trial-2 — unit {parent} — flow on")]))
+    assert ta.main(["flows-d00001"], tasks=store, flow=store, trials_dir=registrations, today=day) == 0
+    assert capsys.readouterr().out.strip() == f"{T}: flow on (moved from unit {old} to unit {parent})"
+    writes = [call[1:] for call in store.calls if call[0] == "note"]
+    assert writes == ([("flows-d00001", f"arm: {T} — moved to unit {parent} — flow on")] if day == DAYS[0] else [])

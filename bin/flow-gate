@@ -1,30 +1,38 @@
 #!/usr/bin/env python3
 """Flow gates as typed messages: post a gate question, read its answer, derive the notes.
 
-flow-gate ask <id> designed|planned --artifact <path> [--expires-days N]   post the gate question; prints "<qid> ..."
+flow-gate ask <id> designed|planned --artifact <path> [--expires-days N] [--dry-run]
+                                                          preflight acceptance; post and print the question ID by default
 flow-gate wait <qid> [--minutes M] [--interval S]        0 once an answer is saved; 3 still pending at the limit; 1 gone
 flow-gate answer <qid> accept|request-changes [--reason <text>]   relay an answer given in the terminal (surface terminal)
 flow-gate withdraw <qid>                                  void a pending gate question (reason asker)
 flow-gate take <id> <qid>                                 derive and write the notes; the first word printed is the outcome
 flow-gate verdict note <id> --checks <text>               derive the verified gate note from the active typed impl rounds
+flow-gate verdict note <id> --checks <text> --defer-review
+                                                          a planned step child's verified gate, its review deferred to
+                                                          the parent's whole-branch review (planned-child route),
+                                                          judged against the parent's `plan base:` record
 
 Exit codes: 0 the gate passed, or the command succeeded; 1 error or contract break; 2 usage;
-3 the gate did not pass (take: changes-requested, declined, stale, waiting, gone; wait: pending).
+3 the gate did not pass (ask: preflight refusal; take: changes-requested, declined, stale, waiting, gone; wait: pending).
 Outcome words take prints first: accepted, changes-requested, declined, stale, waiting, gone.
 
 Executables: `tasks` and `relay` on PATH, or FLOW_GATE_TASKS and FLOW_GATE_RELAY. The asker's
 relay agent id is FLOW_GATE_AGENT, else claude-code:<CLAUDE_CODE_SESSION_ID>, else
 codex:<CODEX_THREAD_ID>; it must be <claude-code|codex|opencode>:<id>, the identities relay
-accepts, and `ask` fails naming the variable when none is available.
+accepts, and `ask` fails naming the variable when none is available. `--defer-review` asks
+`trial-arm protect` (the sibling bin/trial-arm, or FLOW_GATE_TRIAL_ARM) whether the task is a
+trial unit.
 Reviews are recorded with `review record` and dispositioned with `review decide` (bin/review).
 Contracts: docs/flow-machine.md; operation: docs/runbooks/typed-gate-live.md.
 """
 
 from __future__ import annotations
 
-import importlib.util
+from hashlib import sha256
 import json
 import os
+import platform
 import re
 import subprocess
 import sys
@@ -40,7 +48,8 @@ ROOT = HERE.parent
 SCHEMAS = ROOT / "flow" / "schemas"
 sys.path.insert(0, str(ROOT / "src"))
 
-from flows import flow_state, task_records  # noqa: E402
+from flows import flow_state, gate_state, task_records  # noqa: E402
+from flows.commands import state as FS  # noqa: E402
 from flows.review import decisions, dispatch as review_dispatch, rounds  # noqa: E402
 from flows.review.artifacts import BindingError, bind_live_file  # noqa: E402
 from flows.review.contracts import ContractError, encode  # noqa: E402
@@ -55,20 +64,12 @@ REQUEST = {"id": "request-changes", "label": "Request changes",
            "description": "Not approved. Say what to change in the reason, or at the desk."}
 
 
-def load_flow_state():
-    script = HERE / "flow-state"
-    spec = importlib.util.spec_from_loader("flow_state", loader=None)
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["flow_state"] = mod
-    exec(compile(script.read_text(), str(script), "exec"), mod.__dict__)
-    return mod
-
-
-FS = load_flow_state()
-
-
 class GateError(Exception):
     """Exit 1: an error or a contract break."""
+
+
+class PreflightRefusal(Exception):
+    """Exit 3: the proposed gate does not fit the record."""
 
 
 class Usage(Exception):
@@ -194,18 +195,67 @@ def build_question(task: dict, gate: str, artifact: str, revision: str, agent: s
     }
 
 
-def cmd_ask(task_id: str, gate: str, artifact: str, expires_days: int) -> int:
+def _bind_linked_artifact(show: dict, kind: str, offered: Path, revision: str) -> None:
+    reference = show["task"].get(kind)
+    if not reference:
+        raise PreflightRefusal(f"no {kind} link")
+    inventory = show.get("inventory")
+    if not isinstance(inventory, list) or any(not isinstance(row, dict) for row in inventory):
+        raise GateError(f"invalid Tasks document inventory for the linked {kind}")
+    entries = [row for row in inventory if row.get("origin") == kind]
+    if len(entries) != 1 or entries[0].get("reference") != reference:
+        raise GateError(f"Tasks document inventory does not resolve the linked {kind} {reference!r}")
+    entry = entries[0]
+    if entry.get("location") != "path":
+        raise PreflightRefusal(f"linked {kind} {reference!r} must be a local file")
+    if entry.get("status") != "present":
+        raise GateError(f"linked {kind} {reference!r} is unavailable ({entry.get('status')})")
+    path = entry.get("path")
+    if not isinstance(path, str) or not Path(path).is_absolute():
+        raise GateError(f"Tasks document inventory has no absolute path for the linked {kind} {reference!r}")
+    if Path(path).resolve(strict=True) != offered.resolve(strict=True):
+        raise PreflightRefusal(f"{offered} is not the linked {kind} {path}")
+    try:
+        bind_live_file(offered, revision)
+    except BindingError as error:
+        raise GateError(f"cannot bind {offered}: {error}") from error
+
+
+def cmd_ask(task_id: str, gate: str, artifact: str, expires_days: int, *, dry_run: bool = False) -> int:
     if gate not in GATE_KIND:
         raise Usage("ask takes designed or planned")
     if re.search(r"\s", artifact):
         raise GateError(f"artifact path {artifact!r} contains whitespace; the gate note's reference is one token")
     repo = repo_root()
-    if not (repo / artifact).is_file():
+    offered = repo / artifact
+    if not offered.is_file():
         raise GateError(f"artifact {artifact} is not a file under {repo}")
-    task = tasks("show", task_id)["task"]
-    revision = blob(repo, artifact)
-    q = build_question(task, gate, artifact, revision, agent_id(), int(time.time() * 1000), expires_days)
-    jsonschema.validate(q, json.loads((SCHEMAS / "gate-question.schema.json").read_text()))
+    show = read_show(task_id)
+    try:
+        task = gate_state.snapshot_record(show, task_id)
+        task_id = task["id"]
+        revision = blob(repo, artifact)
+        q = build_question(task, gate, artifact, revision, agent_id(), int(time.time() * 1000), expires_days)
+        jsonschema.validate(q, json.loads((SCHEMAS / "gate-question.schema.json").read_text()))
+        kind = GATE_KIND[gate]
+        _bind_linked_artifact(show, kind, offered, revision)
+        children = [gate_state.snapshot_record(read_show(child_id), child_id) for child_id in gate_state.child_ids(show)]
+        texts = bundle("accepted", gate=gate, artifact=artifact, revision=revision, qid=q["id"],
+                       surface="terminal", kind=kind, n=rounds.round_reserved(show, kind) + 1, reason=None)
+        validate_bundle(texts)
+        prediction = gate_state.project_gate(show, children, texts)
+        if prediction.inconsistent:
+            raise PreflightRefusal(prediction.inconsistent)
+    except PreflightRefusal as error:
+        print(f"flow-gate: {task_id}: {error}", file=sys.stderr)
+        return 3
+    except jsonschema.ValidationError as error:
+        raise GateError(f"invalid gate question: {error.message}") from error
+    except (KeyError, OSError, ValueError) as error:
+        raise GateError(f"preflight for {task_id}: {error}") from error
+    if dry_run:
+        print(f"{task_id} {gate} {revision} {prediction.state}")
+        return 0
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / "question.json"
         path.write_text(json.dumps(q))
@@ -257,7 +307,7 @@ def cmd_withdraw(qid: str) -> int:
 # --- the record ---------------------------------------------------------------------
 
 ROUND_NOTE_RE = re.compile(r"^review: (spec|plan|impl) round ([1-9]\d*) — ")
-HEAD_RE = re.compile(rf"^(?P<shape>gate comment|changes requested|declined|stale answer) \(message: (?P<qid>{FS.UUID}), surface: (?P<surface>[a-z]+)(, round: (?P<kind>spec|plan) (?P<n>[1-9]\d*))?\)")
+HEAD_RE = re.compile(rf"^(?P<shape>gate comment|changes requested|declined|stale answer) \(message: (?P<qid>{gate_state.UUID}), surface: (?P<surface>[a-z]+)(, round: (?P<kind>spec|plan) (?P<n>[1-9]\d*))?\)")
 
 
 def notes_of(task: dict) -> list[dict]:
@@ -268,7 +318,7 @@ def note_message(text: str) -> str | None:
     """The question id a note is keyed on: a typed gate note's binding, or an outcome note's
     head. Prose that merely mentions `message: <qid>` keys nothing."""
     t = text.strip()
-    p = FS.parse_note(t)
+    p = gate_state.parse_note(t)
     if p.kind == "gate":
         return p.binding.message if p.binding else None
     head = HEAD_RE.match(t)
@@ -291,16 +341,20 @@ def check_note(text: str) -> tuple[int, str]:
         raise GateError(str(e))
 
 
-def write_bundle(task_id: str, texts: list[str], checked: bool = False) -> None:
-    """Check every note of a bundle, then write them in order (note validation contract).
-    `checked` says the caller checked these exact texts before its own writes: a second check
-    would re-read deferred owners, and an owner that closed in between would strand those writes."""
-    for t in [] if checked else texts:
-        code, line = check_note(t)
+def validate_bundle(texts: list[str]) -> None:
+    for text in texts:
+        code, line = check_note(text)
         if code != 0:
-            raise GateError(f"bundle note fails check ({line}): {t}")
-    for t in texts:
-        tasks("note", task_id, t, "--stamp")
+            raise GateError(f"bundle note fails check ({line}): {text}")
+
+
+def write_bundle(task_id: str, texts: list[str], checked: bool = False) -> None:
+    """Check every note before the first write. A checked bundle must not re-read owners
+    that could have closed since the caller validated them."""
+    if not checked:
+        validate_bundle(texts)
+    for text in texts:
+        tasks("note", task_id, text, "--stamp")
 
 
 def consume(qid: str) -> None:
@@ -372,7 +426,7 @@ def complete(task_id: str, notes: list[dict], qid: str, keyed: list[dict]) -> in
     """Step 0 of take (partial bundle recovery contract): the record already carries the question; write only what the
     bundle still lacks, keyed on the first note's reserved round."""
     first = keyed[0]["text"].strip()
-    p = FS.parse_note(first)
+    p = gate_state.parse_note(first)
     head = HEAD_RE.match(first)
     if p.kind == "gate" and p.binding:
         outcome, kind, n, surface = "accepted", p.binding.round_kind, p.binding.round, p.binding.surface
@@ -444,10 +498,7 @@ def publish_round(task_id: str, qid: str, a: dict, outcome: str, revision: str, 
         n = rounds.round_reserved(show, kind) + 1
         texts = bundle(outcome, gate=a["gate"], artifact=a["artifact"], revision=revision, qid=qid,
                        surface=a["surface"], kind=kind, n=n, reason=a["reason"])
-        for text in texts:
-            code, line = check_note(text)
-            if code != 0:
-                raise GateError(f"bundle note fails check ({line}): {text}")
+        validate_bundle(texts)
         marker = rounds.reservation(task_id, kind, n, {"command": "flow-gate", "question": qid}, bound)
         try:
             with tempfile.TemporaryDirectory(prefix="flow-gate-") as d:
@@ -554,7 +605,7 @@ def gate_opened(notes: list[dict]) -> int:
     """Where the current gate's window opens: the note after the last well-formed gate."""
     start = 0
     for i, n in enumerate(notes):
-        if FS.parse_note(n["text"].strip()).kind == "gate":
+        if gate_state.parse_note(n["text"].strip()).kind == "gate":
             start = i + 1
     return start
 
@@ -581,16 +632,26 @@ def complete_rounds(show: dict) -> list[int]:
 
 
 def gate_finding(n: int, finding: dict) -> str:
-    """A finding's gate text from its latest disposition, after the human's authority is checked."""
+    """A finding's gate text from its latest disposition, after the human's authority is checked:
+    a user-decided finding needs the user's own decision, whose choice is the user's quoted words
+    or the option they name (delegated review decisions design, section 5)."""
     fid, outcome = finding["id"], finding["outcome"]
     where = f"impl round {n}"
     if outcome is None:
         raise GateError(f"{where}: {fid} has no disposition; record one with `review decide`")
     if finding["kind"] == "decision" and finding["decision"]["decider"] == "user":
         authority = finding["authority"]
+        if authority["kind"] == "delegated":
+            raise GateError(f"{where}: {fid} needs the user's own decision; the {authority['decider']}'s delegated "
+                            f"decision under grant \"{authority['grant']}\" does not pass flow's verified gate; "
+                            "record the user's ruling with `review decide`")
         if authority["kind"] != "human":
             raise GateError(f"{where}: {fid} needs the user's decision, a human decision event recorded with "
                             "`review decide`; a proposal or an adopted revision is not one")
+        if authority["choice_source"] != "words":
+            raise GateError(f"{where}: {fid}'s choice {authority['choice']} is the recorder's reading of the user's "
+                            f"words \"{authority['words']}\"; record the user's words as the choice, or ask the user "
+                            "to answer with an option id")
         if "choice" in outcome and outcome["choice"] != authority["choice"]:
             raise GateError(f"{where}: {fid}'s latest disposition names choice {outcome['choice']}, "
                             f"but the human chose {authority['choice']}")
@@ -603,21 +664,28 @@ def gate_finding(n: int, finding: dict) -> str:
     return " ".join([text, *owner, f"{n}/{fid}", title])
 
 
-def cmd_verdict_note(task_id: str, checks: str) -> int:
+def check_checks(checks: str) -> None:
     if ";" in checks:
         raise GateError("checks text cannot contain a semicolon; it separates the gate's fields")
     if "\n" in checks or "\r" in checks:
         raise GateError("checks text cannot contain a newline; a gate note is one line")
+
+
+def cmd_verdict_note(task_id: str, checks: str, defer: bool = False) -> int:
+    """The verified gate; with `defer`, the planned-child route's deferred review."""
+    check_checks(checks)
     repo = repo_root()
     try:
-        with review_dispatch.source(task_id) as (show, pin):
+        with review_dispatch.source(task_id) as (show, _pin):
             review_dispatch.require_unbound(show)
-            return write_verified(task_id, checks, repo, show, guarded=pin is not None)
+            if defer:
+                return write_deferred(task_id, checks, repo, show)
+            return write_verified(task_id, checks, repo, show)
     except review_dispatch.DispatchError as e:
         raise GateError(str(e)) from e
 
 
-def write_verified(task_id, checks, repo, show, *, guarded):
+def write_verified(task_id, checks, repo, show):
     active = complete_rounds(show)
     try:
         histories = [decisions.finding_history(show, "impl", n) for n in active]
@@ -632,21 +700,251 @@ def write_verified(task_id, checks, repo, show, *, guarded):
     reviewer = latest["reviewer"]
     label = reviewer["label"].split("@", 1)[0] + (f" session:{reviewer['session']}" if "session" in reviewer else "")
     note = f"gate: verified tree:{f} — checks: {checks}; review: {', '.join(texts) or 'none'}; reviewer: {label}"
+    publish_verified(task_id, note, show)
+    print(f"verified tree:{f}")
+    return 0
+
+
+def publish_verified(task_id: str, note: str, show: dict, *, parent_revision: str | None = None) -> None:
+    """Judge a verified gate note, refuse while a direct child is not closed consistently, then
+    append it guarded by the evaluated task and child revisions, on every route: a child that
+    changes between the judgement and the write fails the compare and nothing is written."""
     code, line = check_note(note)
     if code != 0:
         raise GateError(f"bundle note fails check ({line}): {note}")
-    if guarded:
-        try:
-            state, revisions = flow_state.evaluated(show)
-            if problems := state["write_inputs"]["child_closure_problems"]:
-                raise GateError("cannot verify the parent: " + "; ".join(problems))
-            task_records.append_note(task_id, note, revisions=revisions)
-        except task_records.TasksError as error:
-            review_dispatch.refuse_revision_conflict(error, task_id)
-            raise
-    else:
-        write_bundle(task_id, [note], checked=True)
-    print(f"verified tree:{f}")
+    try:
+        state, revisions = flow_state.evaluated(show)
+        if problems := state["write_inputs"]["child_closure_problems"]:
+            raise GateError("cannot verify the parent: " + "; ".join(problems))
+        task_records.append_note(task_id, note, revisions=revisions, parent_revision=parent_revision)
+    except task_records.TasksError as error:
+        review_dispatch.refuse_revision_conflict(error, task_id)
+        raise GateError(str(error)) from error
+    except flow_state.FlowStateError as error:
+        raise GateError(str(error)) from error
+
+
+# --- the planned-child route (docs/flow-machine.md#state-derivation) --------------------------
+# A declared step child of a planned parent, working in the parent's worktree on early-stage
+# code only, outside any trial and with no review of its own, closes on its checks and covered
+# tree; the parent's whole-branch review of the final tree covers it. Each refusal names the
+# eligibility condition that failed; the gate is written only when all of them hold.
+
+EARLY_STAGES = ("experimental", "pre-release")
+
+
+def planned_parent(task: dict) -> dict:
+    """Read the parent once so that its eligibility and the guarded write use the same revision."""
+    tid = task["id"]
+    if not task.get("parent"):
+        raise GateError(f"{tid} is not a step of a planned parent: it has no parent")
+    if not task.get("step"):
+        raise GateError(f"{tid} is not a step of a planned parent: it has no --step")
+    if task["parent"].rsplit("-", 1)[0] != tid.rsplit("-", 1)[0]:
+        raise GateError(f"{tid} and its parent must share a project for guarded publication")
+    show = read_show(task["parent"])
+    parent = show["task"]
+    gates = gate_state.reduce_history(parent)[0]
+    last = gates[-1].state if gates else "absent"
+    if last != "planned":
+        raise GateError(f"{tid} is not a step of a planned parent: parent {parent['id']}'s last gate is {last}, "
+                        "not planned")
+    return show
+
+
+def parent_worktree(parent_id: str, revision: str) -> Path:
+    """The parent's one kept same-project worktree on this host, from its retained records."""
+    host = platform.node()
+    state = tasks("retained", "state", parent_id, "--host", host, "--json")
+    if state.get("complete") is not True:
+        raise GateError(f"parent {parent_id}'s retained state is incomplete; `tasks retained state {parent_id}` "
+                        "names what it cannot read")
+    # The retained reducer reads committed records. Bind its commit to the
+    # same physical parent record that tasks show read and publication guards.
+    basis = state["basis"]
+    try:
+        records = task_records.records_directory(parent_id)
+    except task_records.TasksError as error:
+        raise GateError(str(error)) from error
+    parent_blob = git_out(records, "cat-file", "blob", f"{basis['commit']}:{basis['task_path']}")
+    if sha256(parent_blob).hexdigest() != revision:
+        raise GateError(f"parent {parent_id}'s retained state is from another revision")
+    kept = sorted({item["identity"]["path"] for item in state.get("items") or []
+                   if item["identity"]["kind"] == "worktree" and item["record"].get("state") == "kept"
+                   and not Path(item["identity"]["path"]).is_absolute()})
+    if len(kept) != 1:
+        found = ", ".join(kept) or "none"
+        raise GateError(f"parent {parent_id} must keep exactly one worktree on {host} in its retained records "
+                        f"(found: {found})")
+    return Path(kept[0])
+
+
+def named_worktree(task: dict) -> str:
+    """The worktree the task's latest implementing gate (not a reopen) names."""
+    gates = gate_state.reduce_history(task)[0]
+    last = gates[-1].state if gates else "captured"
+    if last not in ("implementing", "verified"):
+        raise GateError(f"{task['id']} is {last}, not implementing")
+    named = [g.detail.split()[0] for g in gates
+             if g.state == "implementing" and not gate_state.is_back_edge(g) and g.detail.split()]
+    if not named:
+        raise GateError(f"{task['id']} has no implementing gate naming its worktree")
+    return named[-1]
+
+
+def require_parent_worktree(task: dict, parent_id: str, revision: str, repo: Path) -> None:
+    worktree = parent_worktree(parent_id, revision)
+    named = named_worktree(task)
+    if Path(named) != worktree:
+        raise GateError(f"{task['id']}'s implementing gate names {named}, not the parent's worktree {worktree}: "
+                        "a child in its own worktree keeps its own review")
+    root = Path(tasks("root", parent_id, "--json")["root"])
+    expected = (root / worktree).resolve()
+    if repo != expected:
+        raise GateError(f"the writer runs in {repo}, not the parent's worktree {expected}; run it there")
+
+
+def trial_arm_exe() -> str:
+    return os.environ.get("FLOW_GATE_TRIAL_ARM", str(HERE / "trial-arm"))
+
+
+def require_no_trial(task_id: str) -> None:
+    """A trial unit keeps its own review through the trial's read_on (`trial-arm protect`)."""
+    exe = trial_arm_exe()
+    try:
+        r = subprocess.run([exe, "protect", task_id], text=True, capture_output=True, timeout=60,
+                           stdin=subprocess.DEVNULL, env={**os.environ, "TRIAL_ARM_TASKS": tasks_exe()})
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise GateError(f"cannot run trial-arm protect {task_id} ({exe}): {e}") from e
+    answer = _json(r.stdout)
+    if r.returncode != 0 or not isinstance(answer.get("protected"), bool):
+        detail = r.stderr.strip() or r.stdout.strip()
+        raise GateError(f"trial-arm protect {task_id} gave no answer (exit {r.returncode}): {detail}")
+    if answer["protected"]:
+        raise GateError(f"{task_id} is a trial unit through the trial's read_on; it keeps its own review")
+
+
+def git_out(repo: Path, *args: str) -> bytes:
+    r = subprocess.run(["git", *args], cwd=repo, capture_output=True, stdin=subprocess.DEVNULL)
+    if r.returncode != 0:
+        raise GateError(f"git {args[0]} failed in {repo}: {r.stderr.decode(errors='replace').strip()}")
+    return r.stdout
+
+
+def plan_base(parent: dict, repo: Path) -> str:
+    """Resolve the unique integration base with the recorded base branch, descended from the fork."""
+    parent_id = parent["id"]
+    notes = [n["text"].strip() for n in notes_of(parent)]
+    recorded = [t for t in notes if t.startswith(FS.PLAN_BASE_HEAD)]
+    if not recorded:
+        raise GateError(f"parent {parent_id} has no `plan base:` record")
+    try:
+        fork, ref = FS.plan_base(recorded[-1])
+    except gate_state.Malformed as e:
+        raise GateError(f"parent {parent_id}'s latest plan base record is malformed ({e}): {recorded[-1]}") from e
+    if not ref:
+        raise GateError(f"parent {parent_id}'s plan base has no recorded base branch")
+    branch = git_out(repo, "symbolic-ref", "HEAD").decode().strip()
+    if ref == branch:
+        raise GateError("the recorded base branch is the child's own branch")
+    # Resolve the *exact* local ref; git's ordinary revision syntax can DWIM a missing branch.
+    tip = git_out(repo, "show-ref", "--verify", "--hash", ref).decode().strip()
+    bases = git_out(repo, "merge-base", "--all", tip, "HEAD").decode().splitlines()
+    if len(bases) != 1:
+        raise GateError(f"no unique merge base of {ref} and HEAD")
+    base = bases[0]
+    r = subprocess.run(["git", "merge-base", "--is-ancestor", fork, base], cwd=repo, capture_output=True,
+                       stdin=subprocess.DEVNULL)
+    if r.returncode != 0:
+        raise GateError(f"parent {parent_id}'s plan base {fork} is not an ancestor of the integration base")
+    return base
+
+
+def require_early_stage(repo: Path, base: str, tree: str) -> None:
+    """Judge the exact covered changes and any changed bookkeeping (which the fingerprint omits)."""
+    options = ("diff", "--raw", "--no-renames", "--ignore-submodules=none", "-z", base)
+    try:
+        excluded = [f":(top,exclude,literal){path}" for path in FS.excluded(repo)]
+    except FS.WhereError as error:
+        raise GateError(str(error)) from error
+    covered = git_out(repo, *options, tree, "--", *excluded)
+    working = git_out(repo, *options, "--")
+    # --raw -z without rename pairing emits metadata and one pathname per change.
+    records = (covered + working).split(b"\0")[:-1]
+    paths = set()
+    for metadata, raw in zip(records[::2], records[1::2], strict=True):
+        rel = os.fsdecode(raw)
+        modes = metadata.removeprefix(b":").split()[:2]
+        if b"160000" in modes:
+            raise GateError(f"{rel} is a changed gitlink; the child keeps its own review")
+        paths.add(rel)
+    untracked = git_out(repo, "ls-files", "--others", "--exclude-standard", "-z")
+    for raw in untracked.split(b"\0"):
+        if raw.endswith(b"/"):
+            raise GateError(f"{os.fsdecode(raw[:-1])} is an untracked nested repository; the child keeps its own review")
+        if raw:
+            paths.add(os.fsdecode(raw))
+    queries: dict[Path, str] = {}
+    for rel in sorted(paths):
+        path = Path(rel)
+        if path.name == "tasks" or path.parts[-2:] == ("tasks", ".config.toml"):
+            raise GateError(f"{rel} changes a project boundary; the child keeps its own review")
+        # With a vanished directory or a redirected ancestor the current checkout
+        # cannot establish the base-side owner. Ordinary file-to-directory changes
+        # still have their original parent and the new files are checked separately.
+        where = repo / path.parent
+        if not where.is_dir() or where.resolve() != where:
+            raise GateError(f"{rel} has a missing or redirected parent; cannot establish its project boundary")
+        queries.setdefault(where, rel)
+    for where, rel in sorted(queries.items()):
+        project = tasks("where", str(where), "--json").get("project")
+        if not isinstance(project, dict):
+            raise GateError(f"{rel} is in no project; the route takes registered early-stage code only")
+        if project.get("registered") is not True:
+            raise GateError(f"{rel} is in {project.get('prefix')}, which is not registered; "
+                            "the route takes registered early-stage code only")
+        if project.get("stage") not in EARLY_STAGES:
+            raise GateError(f"{rel} is in {project['prefix']} ({project.get('stage')}); "
+                            "the route takes experimental or pre-release code only")
+
+
+def require_unreviewed(task: dict, show: dict) -> None:
+    """The route is for a child with no review of its own, ever: any impl round in its history, or
+    any verified gate that is not a deferral, keeps it on the normal route."""
+    tid = task["id"]
+    if rounds.active_impl_rounds(show, 0):
+        raise GateError(f"{tid} has impl review history; a reviewed child keeps the normal route "
+                        "(`verdict note` without --defer-review)")
+    history = (gate_state.parse_note(note["text"]) for note in notes_of(task))
+    if any(g.kind == "gate" and g.state == "verified" and (g.verdict is None or g.verdict.deferred_to is None)
+           for g in history):
+        raise GateError(f"{tid} has a reviewed verified gate; a reviewed child keeps the normal route "
+                        "(`verdict note` without --defer-review)")
+
+
+def write_deferred(task_id, checks, repo, show):
+    task = show["task"]
+    if task.get("status") != "doing":
+        raise GateError(f"{task_id} is {task.get('status')}, not doing: the route closes an open implementation")
+    parent = planned_parent(task)
+    parent_id = parent["task"]["id"]
+    require_unreviewed(task, show)
+    require_parent_worktree(task, parent_id, parent["task_revision"], repo)
+    require_no_trial(task_id)
+    f = current_fingerprint(repo)
+    require_early_stage(repo, plan_base(parent["task"], repo), f)
+    note = f"gate: verified tree:{f} — checks: {checks}; review: deferred to {parent_id}; reviewer: none"
+    last = gate_state.reduce_history(task)[0][-1]
+    if last.state == "verified":
+        written = notes_of(task)[last.index]["text"].strip()
+        if written == note:
+            print(f"already verified tree:{f}; review deferred to {parent_id}")
+            return 0
+        if gate_state.parse_note(written).tree == f:
+            raise GateError(f"{task_id} already has a deferred verified gate at tree:{f} with other text; "
+                            f"it stands: {written}")
+    publish_verified(task_id, note, show, parent_revision=parent["task_revision"])
+    print(f"verified tree:{f}; review deferred to {parent_id}")
     return 0
 
 
@@ -658,9 +956,12 @@ def dispatch(argv: list[str]) -> int:
     if cmd == "ask":
         artifact, rest = _opt(rest, "--artifact", None)
         days, rest = _opt(rest, "--expires-days", "7")
-        if len(rest) != 2 or not artifact:
-            raise Usage("ask <id> designed|planned --artifact <path> [--expires-days N]")
-        return cmd_ask(rest[0], rest[1], artifact, int(days))
+        dry_run = "--dry-run" in rest
+        if dry_run:
+            rest.remove("--dry-run")
+        if len(rest) != 2 or not artifact or any(arg.startswith("--") for arg in rest):
+            raise Usage("ask <id> designed|planned --artifact <path> [--expires-days N] [--dry-run]")
+        return cmd_ask(rest[0], rest[1], artifact, int(days), dry_run=dry_run)
     if cmd == "wait":
         minutes, rest = _opt(rest, "--minutes", "5")
         interval, rest = _opt(rest, "--interval", "10")
@@ -682,9 +983,12 @@ def dispatch(argv: list[str]) -> int:
         return cmd_take(rest[0], rest[1])
     if cmd == "verdict":
         checks, rest = _opt(rest, "--checks", None)
+        defer = "--defer-review" in rest
+        rest = [a for a in rest if a != "--defer-review"]
         if rest[:1] != ["note"] or len(rest) != 2 or not checks:
-            raise Usage("verdict note <id> --checks <text> (reviews are recorded with `review record`)")
-        return cmd_verdict_note(rest[1], checks)
+            raise Usage("verdict note <id> --checks <text> [--defer-review] "
+                        "(reviews are recorded with `review record`)")
+        return cmd_verdict_note(rest[1], checks, defer)
     raise Usage("flow-gate ask|wait|answer|withdraw|take|verdict …")
 
 

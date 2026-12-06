@@ -99,20 +99,37 @@ def _instant(value):
 
 
 class _Tasks:
-    def _run(self, *args):
+    def _run(self, operation, *args):
+        command = f'tasks {operation}'
+        hint = f'run {command} directly to inspect'
+        if operation == 'note':
+            hint = f'inspect with tasks show {args[0]} before retrying the write'
         try:
-            result = subprocess.run([os.environ.get('REVIEW_EFFORT_TASKS', 'tasks'), *args, '--json'], capture_output=True,
-                                    text=True, timeout=30)
+            result = subprocess.run(
+                [os.environ.get('REVIEW_EFFORT_TASKS', 'tasks'), operation, *args, '--json'],
+                capture_output=True, text=True, timeout=30,
+            )
             data = json.loads(result.stdout if result.returncode == 0 else result.stderr or result.stdout)
-        except (OSError, subprocess.TimeoutExpired, ValueError):
-            raise EffortError('tasks unavailable or returned invalid JSON') from None
+        except OSError as error:
+            raise EffortError(f'{command}: could not launch ({error}); {hint}') from None
+        except subprocess.TimeoutExpired as error:
+            raise EffortError(f'{command}: timed out after {error.timeout}s; {hint}') from None
+        except ValueError:
+            raise EffortError(f'{command}: invalid JSON response; {hint}') from None
         if result.returncode:
-            if isinstance(data, dict) and isinstance(data.get('error'), dict) and data['error'].get('kind') == 'task_not_found':
-                raise MissingTask('task not found')
-            raise EffortError('tasks command failed; inspect tasks directly')
-        if not isinstance(data, dict) or data.get('warnings'):
+            error = data.get('error') if isinstance(data, dict) else None
+            if isinstance(error, dict):
+                kind = error.get('kind', 'unknown')
+                if kind == 'task_not_found':
+                    raise MissingTask('task not found')
+                detail = error.get('detail', 'no detail returned')
+                raise EffortError(f'{command} failed ({kind}: {detail}); {hint}')
+            raise EffortError(f'{command} exited {result.returncode} without an error envelope; {hint}')
+        if not isinstance(data, dict):
+            raise EffortError(f'{command}: expected a JSON object; {hint}')
+        if data.get('warnings'):
             # A write can succeed locally while its required commit failed.
-            raise EffortError('tasks returned warnings; inspect tasks before retrying')
+            raise EffortError(f"{command}: returned warnings {data['warnings']}; {hint}")
         return data
 
     def resolve(self, ids):

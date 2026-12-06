@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "kind": "review-decisions",
+  "review": {
+    "task": "fixture-123abc",
+    "kind": "spec",
+    "round": 4,
+    "record_sha256": "70ce871f8a3d3fb449bc3c3ace6547cef02dfc74ffe48d912532a724bfdbe5b9"
+  },
+  "events": [
+    {
+      "type": "adoption",
+      "revision": {
+        "path": "fixture/docs/specs/2026-11-24-fixture-design.md",
+        "sha256": "d4f02eaafd1a9e9de7d10972ca8e47fa7a985825c3c9c1e249c72683cb3e4f19",
+        "commit": "9505cacb7c710ed17125fcc6cb3669e8ddca6c8c",
+        "repo": "records",
+        "repository": "fixture:records",
+        "blob": "fa2c8cc4f28176bbeed4b736df569a34c79cd372"
+      },
+      "scope": "Planning and the offline pilot; release and deployment are separate decisions.",
+      "human": {
+        "words": "Approved, go ahead with the plan.",
+        "at": "2026-11-24T20:03:38.956Z",
+        "session": "codex:019a0000-0000-7000-8000-0000000000f1"
+      }
+    }
+  ],
+  "recorded": {
+    "at": "2026-11-24T20:04:47Z",
+    "recorder": {
+      "harness": "codex",
+      "session": "codex:019a0000-0000-7000-8000-0000000000f1",
+      "source": "relay model --harness codex",
+      "stamp": "codex/gpt-6.2-astra@high",
+      "model": "gpt-6.2-astra",
+      "effort": "high",
+      "binding": "call"
+    }
+  },
+  "input_sha256": "c96c6d5be8d08a12e7b5cdc1b207fa6b2430974c86803d8891675e76fd992c20"
+}

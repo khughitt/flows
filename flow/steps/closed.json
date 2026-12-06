@@ -59,6 +59,78 @@
         "revision": null,
         "reference": "steps[id=closed] and outgoing edges"
       }
+    },
+    {
+      "prose_sha256": "74d343f9ba2fb08a80704d5268498438e28ae1278084ddeb21081667fc10c2f3",
+      "contract_sha256": "bde6b782b530c13ab55e3d1b832ab4a296a7acfa8d7062c2cca81ba61001ed31",
+      "prose_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "skills/flow/SKILL.prospective.md",
+        "revision": null,
+        "reference": "step:closed marker block"
+      },
+      "contract_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "flow/graph.json",
+        "revision": null,
+        "reference": "steps[id=closed] and outgoing edges"
+      }
+    },
+    {
+      "prose_sha256": "24a490298e6517db880e8336f5bcb145ef9bbbf11bd15d261295083103d30dce",
+      "contract_sha256": "bde6b782b530c13ab55e3d1b832ab4a296a7acfa8d7062c2cca81ba61001ed31",
+      "prose_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "skills/flow/SKILL.prospective.md",
+        "revision": null,
+        "reference": "step:closed marker block"
+      },
+      "contract_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "flow/graph.json",
+        "revision": null,
+        "reference": "steps[id=closed] and outgoing edges"
+      }
+    },
+    {
+      "prose_sha256": "9905df35e86d867a35ef14ec6cae16ea1e95cbfc7447a5d205d026ac6004cc04",
+      "contract_sha256": "bde6b782b530c13ab55e3d1b832ab4a296a7acfa8d7062c2cca81ba61001ed31",
+      "prose_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "skills/flow/SKILL.prospective.md",
+        "revision": null,
+        "reference": "step:closed marker block"
+      },
+      "contract_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "flow/graph.json",
+        "revision": null,
+        "reference": "steps[id=closed] and outgoing edges"
+      }
+    },
+    {
+      "prose_sha256": "9905df35e86d867a35ef14ec6cae16ea1e95cbfc7447a5d205d026ac6004cc04",
+      "contract_sha256": "d51fc93edf86e645f7f348886a2d329d2e099cf68c3e3ebc7bb5ff55a041094a",
+      "prose_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "skills/flow/SKILL.md",
+        "revision": null,
+        "reference": "step:closed marker block"
+      },
+      "contract_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "flow/graph.json",
+        "revision": null,
+        "reference": "steps[id=closed] and outgoing edges"
+      }
     }
   ],
   "events": [

@@ -59,6 +59,132 @@
         "revision": null,
         "reference": "steps[id=planned] and outgoing edges"
       }
+    },
+    {
+      "prose_sha256": "68645d760841d219c6df1fb179e229d75d33e786dbb821f2f1638f9bea1622a7",
+      "contract_sha256": "66707a47ead67f506069987fc77b5f1898b906592d5ae031776e01bd6fed9b03",
+      "prose_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "skills/flow/planned.prospective.md",
+        "revision": null,
+        "reference": "step:planned marker block"
+      },
+      "contract_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "flow/graph.json",
+        "revision": null,
+        "reference": "steps[id=planned] and outgoing edges"
+      }
+    },
+    {
+      "prose_sha256": "f3f3828e1127d10f7c07b649031ec2d7f51db5845006ab7bc2dbf39c3c1fb944",
+      "contract_sha256": "66707a47ead67f506069987fc77b5f1898b906592d5ae031776e01bd6fed9b03",
+      "prose_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "skills/flow/planned.prospective.md",
+        "revision": null,
+        "reference": "step:planned marker block"
+      },
+      "contract_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "flow/graph.json",
+        "revision": null,
+        "reference": "steps[id=planned] and outgoing edges"
+      }
+    },
+    {
+      "prose_sha256": "20197fbd2b5213cbfb6595612dea04d9ff67b9ad052048a44309c5d023f118c2",
+      "contract_sha256": "66707a47ead67f506069987fc77b5f1898b906592d5ae031776e01bd6fed9b03",
+      "prose_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "skills/flow/planned.prospective.md",
+        "revision": null,
+        "reference": "step:planned marker block"
+      },
+      "contract_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "flow/graph.json",
+        "revision": null,
+        "reference": "steps[id=planned] and outgoing edges"
+      }
+    },
+    {
+      "prose_sha256": "20197fbd2b5213cbfb6595612dea04d9ff67b9ad052048a44309c5d023f118c2",
+      "contract_sha256": "5693cb7648ef2da2c1908c6fb87dd0330d4d27dc57b0ee845ac81b18b81d4e94",
+      "prose_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "skills/flow/planned.md",
+        "revision": null,
+        "reference": "step:planned marker block"
+      },
+      "contract_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "flow/graph.json",
+        "revision": null,
+        "reference": "steps[id=planned] and outgoing edges"
+      }
+    },
+    {
+      "prose_sha256": "a9a45f17a2c755f26d5eef151ee17bb3de4b9a36974573fab1eea68715b40a3b",
+      "contract_sha256": "5693cb7648ef2da2c1908c6fb87dd0330d4d27dc57b0ee845ac81b18b81d4e94",
+      "prose_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "skills/flow/planned.md",
+        "revision": null,
+        "reference": "step:planned marker block"
+      },
+      "contract_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "flow/graph.json",
+        "revision": null,
+        "reference": "steps[id=planned] and outgoing edges"
+      }
+    },
+    {
+      "prose_sha256": "2dc0eb631a3801b3ff5f27d70513fc0a1b3cf82905e7ec624f7bbb589b061328",
+      "contract_sha256": "5693cb7648ef2da2c1908c6fb87dd0330d4d27dc57b0ee845ac81b18b81d4e94",
+      "prose_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "skills/flow/planned.md",
+        "revision": null,
+        "reference": "step:planned marker block"
+      },
+      "contract_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "flow/graph.json",
+        "revision": null,
+        "reference": "steps[id=planned] and outgoing edges"
+      }
+    },
+    {
+      "prose_sha256": "d9be7449cff889b296d2bc9729513588a4550841dc52bdd5b1d4c7db46ddd041",
+      "contract_sha256": "5693cb7648ef2da2c1908c6fb87dd0330d4d27dc57b0ee845ac81b18b81d4e94",
+      "prose_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "skills/flow/planned.md",
+        "revision": null,
+        "reference": "step:planned marker block"
+      },
+      "contract_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "flow/graph.json",
+        "revision": null,
+        "reference": "steps[id=planned] and outgoing edges"
+      }
     }
   ],
   "events": [

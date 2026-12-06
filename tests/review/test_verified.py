@@ -5,7 +5,8 @@ import json
 import pytest
 
 from review_fixtures import (
-    FLOW_STATE, HUMAN, decide, decisions, notes, record, session, tree_of, write_input,
+    FLOW_STATE, GRANT, HUMAN, attach_decisions, decide, decisions, delegated, notes, record, session, tree_of,
+    write_input,
 )
 
 
@@ -21,6 +22,7 @@ FINDINGS = [
     {"id": "M2", "severity": "minor", "kind": "defect", "title": "Rename helper", "body": "Name it."},
 ]
 CHECKS = "just test-one tests/review 12 passed"
+RULING = {**HUMAN, "words": "B"}
 
 
 def gate_env(scratch):
@@ -54,7 +56,7 @@ def reviewed(scratch, project, owner):
     fix(project)
     tree = tree_of(scratch, project["checkout"])
     return {"digest": digest, "tree": tree, "owner": owner, "events": [
-        {"type": "decision", "finding": "N2", "choice": "B", "why": "Five, for slow hosts.", "human": HUMAN},
+        {"type": "decision", "finding": "N2", "choice": "B", "why": "Five, for slow hosts.", "human": RULING},
         addressed("C1", tree), addressed("N1", tree), addressed("N2", tree, choice="B"), addressed("M1", tree),
         {"type": "disposition", "finding": "M2", "outcome": "deferred", "owner": owner, "why": "Later."}]}
 
@@ -192,3 +194,51 @@ def test_the_old_writer_and_its_file_inputs_are_gone(scratch, project):
     for args in (["verdict", "record", project["task"], path],
                  ["verdict", "note", project["task"], path, "--checks", CHECKS]):
         assert scratch.gate(project["checkout"], *args, env=env).returncode == 2
+
+
+# --- the user's own ruling, from the user's own words --------------------------------------
+
+def without_decision(reviewed):
+    return [event for event in reviewed["events"] if event["type"] != "decision"]
+
+
+def test_a_delegated_decision_does_not_pass_the_gate(scratch, project, reviewed):
+    dispose(scratch, project, reviewed, without_decision(reviewed))
+    attach_decisions(scratch, project, "impl", 1, reviewed["digest"], [
+        {"type": "decision", "finding": "N2", "choice": "B", "delegated": delegated()}], 2)
+    accept(scratch, project)
+    before = notes(scratch, project)
+    refused = verdict_note(scratch, project)
+    assert refused.returncode == 1, refused.stderr
+    assert (f"impl round 1: N2 needs the user's own decision; the reviewer's delegated decision under grant "
+            f"\"{GRANT}\" does not pass flow's verified gate; record the user's ruling with `review decide`"
+            ) in refused.stderr
+    assert notes(scratch, project) == before
+
+
+@pytest.mark.parametrize("disposed", ["A", "B"])
+def test_the_recorders_reading_of_the_users_words_is_not_the_users_choice(scratch, project, reviewed, disposed):
+    words = "Please use B."
+    events = [{"type": "decision", "finding": "N2", "choice": "A", "human": {**HUMAN, "words": words}},
+              *[addressed("N2", reviewed["tree"], choice=disposed) if e.get("finding") == "N2" else e
+                for e in without_decision(reviewed)]]
+    dispose(scratch, project, reviewed, events)
+    accept(scratch, project)
+    refused = verdict_note(scratch, project)
+    assert refused.returncode == 1
+    assert (f'impl round 1: N2\'s choice A is the recorder\'s reading of the user\'s words "{words}"; record the '
+            "user's words as the choice, or ask the user to answer with an option id") in refused.stderr
+    shown = " ".join(scratch.review(project["checkout"], "show", project["task"], "--kind", "impl").stdout.split())
+    assert f'decided by the human: A (recorder\'s reading) — "{words}"' in shown
+
+
+def test_the_users_whole_answer_recorded_as_the_choice_passes(scratch, project, reviewed):
+    words = "Please use B."
+    events = [{"type": "decision", "finding": "N2", "choice": words, "human": {**HUMAN, "words": words}},
+              *[addressed("N2", reviewed["tree"], choice=words) if e.get("finding") == "N2" else e
+                for e in without_decision(reviewed)]]
+    dispose(scratch, project, reviewed, events)
+    accept(scratch, project)
+    result = verdict_note(scratch, project)
+    assert result.returncode == 0, result.stderr
+    assert "important addressed 1/N2 Which retry bound" in notes(scratch, project)[-1]

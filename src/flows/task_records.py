@@ -84,9 +84,12 @@ def attach_round(task_id: str, files: list[Path], notes: list[str], *, revisions
     _run(*args, "--stamp")
 
 
-def append_note(task_id: str, note: str, *, revisions: WriteRevisions) -> None:
-    """Append a stamped note against the evaluated task and child snapshots."""
-    _run("note", task_id, note, "--stamp", *revisions.flags())
+def append_note(task_id: str, note: str, *, revisions: WriteRevisions, parent_revision: str | None = None) -> None:
+    """Guard all task records the writer used to authorize this note."""
+    flags = revisions.flags()
+    if parent_revision is not None:
+        flags.extend(["--expect-task-parent-revision", _revision(parent_revision)])
+    _run("note", task_id, note, "--stamp", *flags)
 
 
 def records_directory(task_id: str) -> Path:

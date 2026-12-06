@@ -41,13 +41,21 @@ also refuses, as malformed, a `verified` gate without a `tree:` token or a
 verdict, and a deferred finding that names no open owner (below), all of which
 the derivation still accepts in old records.
 
+For a proposed gate, use `flow-state check <id> "<note>"`. It applies the same
+note checks and then projects the transition on the task and its children. Exit
+0 prints the predicted state, exit 3 names a record refusal, and exit 1 reports
+a failed read. Outcome and plan base checks keep the one-argument behavior.
+[The machine reference](../docs/flow-machine.md#checking-a-proposed-gate)
+describes the predecessor rules and snapshot limits.
+
 ## Back edges
 
 A back edge is a gate whose detail leads with a marker matching its state:
 `gate: scoped — invalidated: <why>` or `gate: implementing — reopened: <why>`
 (the dash may be an em dash or one or more hyphens). The words elsewhere in a
 detail, including inside finding text, mark nothing. The derivation's
-cancellation for a malformed note stops at a back edge.
+cancellation for a malformed note stops at a back edge. Record-aware checks
+require a nonblank reason and refuse a mismatched marker.
 
 ## Tree
 
@@ -67,7 +75,7 @@ and an optional leading dash is a list of fields separated by `;`, each
 no other names:
 
     checks: <free text without ";">
-    review: none | <finding>, <finding>, ...
+    review: none | deferred to <task-id> | <finding>, <finding>, ...
     reviewer: <label> [session:<qualified id>]
 
     finding := (important | minor) (addressed | deferred) <text>
@@ -111,7 +119,43 @@ operational error: exit 1 with the reason on stderr, never a pass.
 The corpus's `check` for a note with an owner assumes that owner is open: its
 tests serve every corpus owner as `todo`.
 
+### A deferred review
+
+`review: deferred to <task-id>` is written by a planned step child that takes the
+planned-child route (`flow-gate verdict note <id> --checks <text> --defer-review`, in
+the [flow machine](../docs/flow-machine.md#state-derivation)): the child closes on its
+own checks and covered tree, and its planned parent's whole-branch review covers it.
+No review exists when the note is written, and none is claimed: the value is never a
+review round, and it is distinct from `none`, which is a review with no findings. A
+`review:` value that begins with `deferred` and `to` is a deferral: after the field's
+surrounding whitespace is stripped it is exactly `deferred to <task-id>`, single spaces,
+one full task id (`deferred review target not a task id` otherwise), and its reviewer
+field is exactly `none`, without a session (`deferred review names a reviewer`
+otherwise). obs's m7 reads a deferral by the same rules and counts any other form as
+unparsed:
+
+    gate: verified tree:<f> — checks: <text>; review: deferred to <parent-id>; reviewer: none
+
+`parse_note` returns the target as the verdict's `deferred_to`. The one-argument
+`flow-state check "<note>"` validates the deferral's syntax. With a task ID,
+`flow-state check <id> "<note>"` also derives the proposed gate and requires the
+target to be the task's own parent.
+
 A `verified` detail without `review:` is free text and carries no verdict.
+
+## The plan base record
+
+When the parent creates its plan worktree it records the fork commit and the
+local branch that will receive the plan:
+
+    plan base: <40 lowercase hex> refs/heads/<branch>
+
+`flow-state check` validates the commit and full branch-ref syntax. The
+historical commit-only record still parses. Deferral requires the latest
+record to include a base branch distinct from the plan branch. The writer
+checks the fork against both tips and compares changes from their unique merge
+base. A missing ref, ambiguous base or unrelated history requires the child's
+ordinary review.
 
 ## The designed and planned binding
 
@@ -146,6 +190,9 @@ it as `binding`; `flow-state <id>` reports `designed (message:<uuid>, <surface>)
 | `deferred finding without owner` (check only) | `review: minor deferred rename helper` |
 | `deferred finding owner not open: <id> <status>` (check only; `<id> not found (<detail>)` when tasks cannot find it) | `review: minor deferred fl-0a0b0c rename helper` when fl-0a0b0c is done |
 | `reviewer field` | `reviewer: codex/gpt-5.6 extra words` |
+| `deferred review target not a task id` | `review: deferred to the parent` |
+| `deferred review names a reviewer` | `review: deferred to fl-0a0b0c; reviewer: codex/gpt-5.6` |
+| `plan base: expected fork commit and optional refs/heads/ branch` (check only) | `plan base: main` |
 | `session id` | `session:garbage`, `session:codex:` |
 | `missing artifact reference` | `gate: designed — revision: …`; `gate: designed revision:…` |
 | `revision not 40 hex` | `revision: abc` |

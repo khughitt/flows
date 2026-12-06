@@ -48,6 +48,7 @@
         "properties": {
           "prose_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
           "contract_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "inputs_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}(?![\\n\\r])$" },
           "prose_locator": { "anyOf": [{ "$ref": "#/$defs/locator" }, { "type": "null" }] },
           "contract_locator": { "anyOf": [{ "$ref": "#/$defs/locator" }, { "type": "null" }] }
         },
@@ -117,10 +118,34 @@
         "binding": { "enum": ["revision"] },
         "id": { "type": "string", "pattern": "^atom:[0-9a-f]{32}$" },
         "prose_sha256": { "$ref": "#/$defs/nullable_sha256" },
-        "contract_sha256": { "$ref": "#/$defs/nullable_sha256" }
+        "contract_sha256": { "$ref": "#/$defs/nullable_sha256" },
+        "run_revision": { "$ref": "#/$defs/run_revision" }
       },
       "required": ["binding", "id", "prose_sha256", "contract_sha256"],
       "additionalProperties": false
+    },
+    "run_revision": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "enum": ["stamp"] },
+            "inputs_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}(?![\\n\\r])$" },
+            "body_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}(?![\\n\\r])$" }
+          },
+          "required": ["kind", "inputs_sha256", "body_sha256"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "enum": ["host"] },
+            "revision": { "type": "string", "minLength": 1, "pattern": "^\\S+(?![\\n\\r])$" }
+          },
+          "required": ["kind", "revision"],
+          "additionalProperties": false
+        }
+      ]
     },
     "historical_excerpt_subject": {
       "type": "object",

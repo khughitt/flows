@@ -226,14 +226,16 @@ def _check_history(show, slot):
 
 def refuse_revision_conflict(error, task, slot=None):
     """A failed compare never advances a round. Preserve actual history changes for reconciliation."""
-    if error.kind not in {"task_revision_mismatch", "task_children_revision_mismatch"}:
+    subjects = {"task_revision_mismatch": "task", "task_children_revision_mismatch": "direct children",
+                "task_parent_revision_mismatch": "parent"}
+    if error.kind not in subjects:
         return
     if slot is not None:
         fresh = task_records.show(task)
         if _slot(fresh) != slot:
             raise DispatchError("dispatch binding changed; reconcile it before retrying") from error
         _check_history(fresh, slot)
-    subject = "direct children" if error.kind == "task_children_revision_mismatch" else "task"
+    subject = subjects[error.kind]
     raise DispatchError(f"{subject} changed after validation; reevaluate before retrying the same occurrence") from error
 
 

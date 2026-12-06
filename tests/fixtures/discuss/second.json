@@ -1,0 +1,85 @@
+{
+  "part": 2,
+  "note": "Simulated command responses. Shapes: science 4410245 python/tests/test_cmd_note.py (mint reply) and python/src/science/commands/record.py _coord_blocks with report.py serialize_block (read-back).",
+  "events": [
+    {
+      "edge": "agent-participant",
+      "observations": [
+        {
+          "kind": "exchange",
+          "actor": "agent",
+          "act": "draft-request",
+          "text": "My note is recorded at coord:d15c0000000000000000000000000001/a9e70000000000000000000000000001@0000000000000000000000000000a001. Please share your draft on the agreed focus."
+        },
+        {
+          "kind": "exchange",
+          "actor": "participant",
+          "act": "draft-delivery",
+          "text": "I think thefts really did fall.\nThe new covered racks went in at the start of the year and they're always full;\npeople I know stopped losing lights and saddles.\n\nThe online form is annoying, but it's not why the numbers dropped."
+        },
+        {
+          "kind": "command",
+          "command": "note",
+          "args": {
+            "name": "Discussion (draft): Did the 2025 drop in reported campus bicycle thefts reflect fewer thefts or fewer reports?",
+            "body": "Focus: Did the 2025 drop in reported campus bicycle thefts reflect fewer thefts or fewer reports?\nDraft by: the participant, supplied in this session and recorded verbatim below.\n\n--- begin draft (verbatim) ---\nI think thefts really did fall.\nThe new covered racks went in at the start of the year and they're always full;\npeople I know stopped losing lights and saddles.\n\nThe online form is annoying, but it's not why the numbers dropped.\n--- end draft ---"
+          },
+          "reply": "[note] note:d15c0000000000000000000000000001.d2af0000000000000000000000000002.0000000000000000000000000000d002 uid=0000000000000000000000000000d002\nDiscussion (draft): Did the 2025 drop in reported campus bicycle thefts reflect fewer thefts or fewer reports?\naddress: coord:d15c0000000000000000000000000001/d2af0000000000000000000000000002\npinned: coord:d15c0000000000000000000000000001/d2af0000000000000000000000000002@0000000000000000000000000000d002\n"
+        },
+        {
+          "kind": "command",
+          "command": "record",
+          "args": {
+            "address": "coord:d15c0000000000000000000000000001/d2af0000000000000000000000000002"
+          },
+          "reply": "note:\n  address: coord:d15c0000000000000000000000000001/d2af0000000000000000000000000002\n  pinned: coord:d15c0000000000000000000000000001/d2af0000000000000000000000000002@0000000000000000000000000000d002\n  uid: 0000000000000000000000000000d002\n  name: Discussion (draft): Did the 2025 drop in reported campus bicycle thefts reflect fewer thefts or fewer reports?\n## body\nFocus: Did the 2025 drop in reported campus bicycle thefts reflect fewer thefts or fewer reports?\nDraft by: the participant, supplied in this session and recorded verbatim below.\n\n--- begin draft (verbatim) ---\nI think thefts really did fall.\nThe new covered racks went in at the start of the year and they're always full;\npeople I know stopped losing lights and saddles.\n\nThe online form is annoying, but it's not why the numbers dropped.\n--- end draft ---\n"
+        },
+        {
+          "kind": "judgment",
+          "actor": "agent",
+          "about": "draft",
+          "text": "The read-back block equals the supplied draft, line breaks included; the note is attributed to the participant and pinned."
+        }
+      ]
+    },
+    {
+      "edge": "participant-synthesis",
+      "observations": [
+        {
+          "kind": "judgment",
+          "actor": "agent",
+          "about": "comparison",
+          "text": "One real disagreement (the online form), one shared observation (the racks), and one-sided points on each side."
+        },
+        {
+          "kind": "compose",
+          "role": "synthesis",
+          "body": "Focus: Did the 2025 drop in reported campus bicycle thefts reflect fewer thefts or fewer reports?\n\nCites: agent note coord:d15c0000000000000000000000000001/a9e70000000000000000000000000001@0000000000000000000000000000a001; draft note coord:d15c0000000000000000000000000001/d2af0000000000000000000000000002@0000000000000000000000000000d002.\n\nAgreements: both notes name the covered racks as a change in 2025.\nDisagreements: the agent note treats the online form as a live explanation for\nfewer reports; the draft rejects it, from personal observation.\nOnly in the agent note: the form change coincides with the drop; insurer claims\nand report timing would decide. Only in the draft: fewer lost lights and saddles\namong people the participant knows (anecdote, not a count).\nAlternatives or confounders: thefts displaced off campus property (agent note);\nnone raised in the draft.\n\nEvidence limit: record order shows the agent note was committed before the draft\nwas requested; it cannot show what either side had seen before the session or\nwhether the draft was written independently."
+        },
+        {
+          "kind": "command",
+          "command": "note",
+          "args": {
+            "name": "Discussion (synthesis): Did the 2025 drop in reported campus bicycle thefts reflect fewer thefts or fewer reports?",
+            "body": "Focus: Did the 2025 drop in reported campus bicycle thefts reflect fewer thefts or fewer reports?\n\nCites: agent note coord:d15c0000000000000000000000000001/a9e70000000000000000000000000001@0000000000000000000000000000a001; draft note coord:d15c0000000000000000000000000001/d2af0000000000000000000000000002@0000000000000000000000000000d002.\n\nAgreements: both notes name the covered racks as a change in 2025.\nDisagreements: the agent note treats the online form as a live explanation for\nfewer reports; the draft rejects it, from personal observation.\nOnly in the agent note: the form change coincides with the drop; insurer claims\nand report timing would decide. Only in the draft: fewer lost lights and saddles\namong people the participant knows (anecdote, not a count).\nAlternatives or confounders: thefts displaced off campus property (agent note);\nnone raised in the draft.\n\nEvidence limit: record order shows the agent note was committed before the draft\nwas requested; it cannot show what either side had seen before the session or\nwhether the draft was written independently."
+          },
+          "reply": "[note] note:d15c0000000000000000000000000001.5f7e0000000000000000000000000003.00000000000000000000000000005003 uid=00000000000000000000000000005003\nDiscussion (synthesis): Did the 2025 drop in reported campus bicycle thefts reflect fewer thefts or fewer reports?\naddress: coord:d15c0000000000000000000000000001/5f7e0000000000000000000000000003\npinned: coord:d15c0000000000000000000000000001/5f7e0000000000000000000000000003@00000000000000000000000000005003\n"
+        },
+        {
+          "kind": "command",
+          "command": "record",
+          "args": {
+            "address": "coord:d15c0000000000000000000000000001/5f7e0000000000000000000000000003"
+          },
+          "reply": "note:\n  address: coord:d15c0000000000000000000000000001/5f7e0000000000000000000000000003\n  pinned: coord:d15c0000000000000000000000000001/5f7e0000000000000000000000000003@00000000000000000000000000005003\n  uid: 00000000000000000000000000005003\n  name: Discussion (synthesis): Did the 2025 drop in reported campus bicycle thefts reflect fewer thefts or fewer reports?\n## body\nFocus: Did the 2025 drop in reported campus bicycle thefts reflect fewer thefts or fewer reports?\n\nCites: agent note coord:d15c0000000000000000000000000001/a9e70000000000000000000000000001@0000000000000000000000000000a001; draft note coord:d15c0000000000000000000000000001/d2af0000000000000000000000000002@0000000000000000000000000000d002.\n\nAgreements: both notes name the covered racks as a change in 2025.\nDisagreements: the agent note treats the online form as a live explanation for\nfewer reports; the draft rejects it, from personal observation.\nOnly in the agent note: the form change coincides with the drop; insurer claims\nand report timing would decide. Only in the draft: fewer lost lights and saddles\namong people the participant knows (anecdote, not a count).\nAlternatives or confounders: thefts displaced off campus property (agent note);\nnone raised in the draft.\n\nEvidence limit: record order shows the agent note was committed before the draft\nwas requested; it cannot show what either side had seen before the session or\nwhether the draft was written independently.\n"
+        },
+        {
+          "kind": "exchange",
+          "actor": "agent",
+          "act": "completion",
+          "text": "Recorded:\ncoord:d15c0000000000000000000000000001/a9e70000000000000000000000000001@0000000000000000000000000000a001\ncoord:d15c0000000000000000000000000001/d2af0000000000000000000000000002@0000000000000000000000000000d002\ncoord:d15c0000000000000000000000000001/5f7e0000000000000000000000000003@00000000000000000000000000005003"
+        }
+      ]
+    }
+  ]
+}

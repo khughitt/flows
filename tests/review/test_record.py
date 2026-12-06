@@ -9,7 +9,7 @@ import pytest
 
 from review_fixtures import (
     CODEX_THREAD, FLOW_STATE, REPO, ROUTES_FILE, ROUTES_TREE, SPEC, VERIFIED, attached, fake_relay, file_ref,
-    findings, load_flow_state, pointer_of, ref_for, review_notes, session, submission, tree_of,
+    findings, pointer_of, ref_for, review_notes, session, submission, tree_of,
     write_input,
 )
 from flows.review.contracts import validate_stored_review
@@ -338,11 +338,11 @@ def test_round_reserved_counts_every_writer():
 
 
 def test_gate_round_agrees_with_flow_state_on_the_corpus():
-    flow_state = load_flow_state()
+    from flows import gate_state
     corpus = REPO / "flow" / "gate-notes.jsonl"
     for line in corpus.read_text().splitlines():
         text = json.loads(line)["text"]
-        parsed = flow_state.parse_note(text)
+        parsed = gate_state.parse_note(text)
         expected = (parsed.binding.round_kind, parsed.binding.round) if parsed.binding else None
         assert gate_round(text) == expected, text
 

@@ -21,8 +21,23 @@
     "chosen",
     "outcomes"
   ],
+  "if": { "required": ["preparation_timeout"] },
+  "then": {
+    "properties": {
+      "status": { "const": "incomplete" }, "pool": { "type": "null" }, "selection": { "type": "null" },
+      "budget": { "properties": { "effective_k": { "type": "null" } } },
+      "chosen": { "maxItems": 0 }, "outcomes": { "maxItems": 0 }, "corpus_basis": { "type": "null" }
+    }
+  },
+  "else": {
+    "properties": {
+      "pool": { "type": "object" }, "selection": { "type": "object" },
+      "budget": { "properties": { "effective_k": { "type": "integer" } } }
+    }
+  },
   "additionalProperties": false,
   "properties": {
+    "preparation_timeout": { "enum": ["discovery", "enumeration", "fingerprint", "selection"] },
     "schema": { "const": 1 },
     "kind": { "const": "stochastic-receipt" },
     "task": { "type": "string", "pattern": "^[a-z][a-z0-9]*-[0-9a-f]{6}$" },
@@ -46,7 +61,7 @@
     },
     "mechanism": { "const": "randomized_sample" },
     "pool": {
-      "type": "object",
+      "type": ["object", "null"],
       "required": ["kind", "rule", "ordered_candidates", "ordered_candidates_ref", "pool_sha256"],
       "additionalProperties": false,
       "properties": {
@@ -63,13 +78,13 @@
       "additionalProperties": false,
       "properties": {
         "requested_k": { "type": "integer", "minimum": 1 },
-        "effective_k": { "type": "integer", "minimum": 0 },
+        "effective_k": { "type": ["integer", "null"], "minimum": 0 },
         "max_seconds": { "type": "integer", "minimum": 1 },
         "metered_cost_usd": { "type": "number", "minimum": 0 }
       }
     },
     "selection": {
-      "type": "object",
+      "type": ["object", "null"],
       "required": ["algorithm", "seed", "requested_k", "effective_k"],
       "additionalProperties": false,
       "properties": {

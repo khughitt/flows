@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "kind": "review-decisions",
+  "review": {
+    "task": "fixture-123abc",
+    "kind": "spec",
+    "round": 2,
+    "record_sha256": "70ce871f8a3d3fb449bc3c3ace6547cef02dfc74ffe48d912532a724bfdbe5b9"
+  },
+  "events": [
+    {
+      "type": "decision",
+      "finding": "N1",
+      "choice": "B",
+      "human": {
+        "words": "N1: B. N6: yes. I agree with the reviewer's recommendations.",
+        "session": "codex:019a0000-0000-7000-8000-0000000000f1",
+        "at": "2026-11-24T19:37:14.251Z"
+      }
+    },
+    {
+      "type": "decision",
+      "finding": "N6",
+      "choice": "yes",
+      "human": {
+        "words": "N1: B. N6: yes. I agree with the reviewer's recommendations.",
+        "session": "codex:019a0000-0000-7000-8000-0000000000f1",
+        "at": "2026-11-24T19:37:14.251Z"
+      }
+    }
+  ],
+  "recorded": {
+    "at": "2026-11-24T19:37:35Z",
+    "recorder": {
+      "harness": "codex",
+      "session": "codex:019a0000-0000-7000-8000-0000000000f1",
+      "source": "relay model --harness codex",
+      "stamp": "codex/gpt-6.2-astra@high",
+      "model": "gpt-6.2-astra",
+      "effort": "high",
+      "binding": "call"
+    }
+  },
+  "input_sha256": "c96c6d5be8d08a12e7b5cdc1b207fa6b2430974c86803d8891675e76fd992c20"
+}

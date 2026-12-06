@@ -185,6 +185,19 @@ def test_a_known_defect_wins_over_a_missing_member(tmp_path):
         "sensitivity (unknown defect state counted defective): on 100/101,")
 
 
+def test_cost_keeps_missing_zero_and_partial_member_evidence_distinct():
+    first, second = ids("on", 2, offset=50_000)
+    third, fourth = ids("off", 2, offset=60_000)
+    units = [unit(first), unit(second), unit(third),
+             unit(fourth, children=[("tack-ffff01", 0, True)])]
+    for _, rows in units[:2]:
+        rows[0]["output_tokens"] = None
+    units[2][1][0]["output_tokens"] = 0
+    line = next(line for line in tv.judge(TRIAL, *build(units)) if line.startswith("median output_tokens"))
+    assert "on unavailable (0/2 complete, 0 partial)" in line
+    assert "off 0 (1/2 complete, 1 partial)" in line
+
+
 def test_rows_for_tasks_outside_the_census_are_ignored(tmp_path):
     census, report = build(arms(80, 100, 79, 100))
     report["units"].append({"task": "relay-000001", "first_start_ms": 1, "first_close_ms": 2, "defects": 3,

@@ -153,3 +153,71 @@ def test_stored_documents_require_tool_fields(review, decisions):
         parse_review(encode(review), TASK)
     with pytest.raises(ContractError):
         parse_decisions(encode(decisions), (TASK, "spec", 3))
+
+
+# --- delegated settlements and task decisions ---------------------------------------------
+
+GRANT = "fixture-123abc note 2026-11-22T11:00:00Z"
+UUID = "3f2c8a51-7d6e-4b1a-9c0f-2e4d6a8b0c1e"
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def delegated(**fields):
+    return {"decider": "reviewer", "grant": GRANT, "message": "conversation://peer", "at": "2026-11-22T12:10:00Z",
+            **fields}
+
+
+@pytest.fixture
+def new_forms(decisions):
+    decisions["events"] += [
+        {"type": "decision", "finding": "N2", "choice": "After", "delegated": delegated(words="After, as agreed.")},
+        {"type": "adoption", "revision": {"path": "draft.md", "sha256": SHA256}, "scope": "Approved for planning",
+         "delegated": {"decider": "reviewer", "grant": GRANT, "round": 3, "at": "2026-11-22T12:20:00Z"}},
+        {"type": "adoption", "revision": {"path": "draft.md", "sha256": SHA256}, "scope": "Approved for planning",
+         "delegated": {"decider": "agent", "grant": GRANT, "session": "codex:agent", "at": "2026-11-22T12:30:00Z"},
+         "task_decision": UUID},
+    ]
+    decisions["events"][1]["task_decision"] = UUID
+    return decisions
+
+
+def test_delegated_settlements_and_task_decisions_are_submitted_and_stored(new_forms):
+    assert parse_decisions(encode(new_forms), (TASK, "spec", 3)) == new_forms
+    recorder = {"harness": "none", "source": "none", "binding": "none"}
+    new_forms.update(input_sha256=SHA256, recorded={"at": "2026-11-22T13:00:00Z", "recorder": recorder})
+    for event in new_forms["events"]:
+        if event["type"] == "adoption":
+            event["revision"].update(repository="fixture:records", blob="a" * 40)
+    validate_stored_decisions(new_forms)
+
+
+@pytest.mark.parametrize("mutation", [
+    lambda events: events[3].update(human=events[1]["human"]),
+    lambda events: events[1].update(delegated=delegated()),
+    lambda events: events[3].pop("delegated"),
+    lambda events: events[4].pop("delegated"),
+    lambda events: events[3]["delegated"].update(decider="user"),
+    lambda events: events[3]["delegated"].pop("grant"),
+    lambda events: events[3]["delegated"].update(grant="two\nlines"),
+    lambda events: events[3]["delegated"].update(grant=" "),
+    lambda events: events[3]["delegated"].pop("message"),
+    lambda events: events[3]["delegated"].pop("at"),
+    lambda events: events[3]["delegated"].update(decided_by="codex"),
+    lambda events: events[5].update(task_decision="not-a-uuid"),
+    lambda events: events[5].update(task_decision=UUID.upper()),
+    lambda events: events[5].update(task_decision="3f2c8a51-7d6e-1b1a-9c0f-2e4d6a8b0c1e"),
+    lambda events: events[0].update(task_decision=UUID),
+])
+def test_bad_new_forms_refused(new_forms, mutation):
+    mutation(new_forms["events"])
+    with pytest.raises(ContractError):
+        parse_decisions(encode(new_forms), (TASK, "spec", 3))
+
+
+@pytest.mark.parametrize("name", ["stored-human-decision.json", "stored-human-adoption.json"])
+def test_stored_human_sets_still_validate(name):
+    """Copies of stored sets of both human event kinds, with their project content replaced:
+    the shape every stored set has must keep validating unchanged."""
+    document = json.loads((FIXTURES / name).read_bytes())
+    validate_stored_decisions(document)
+    assert all("human" in event for event in document["events"] if event["type"] != "disposition")

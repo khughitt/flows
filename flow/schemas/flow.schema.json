@@ -1,0 +1,151 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "A flow manifest, core format 3: the structure of one flow directory (docs/flow-format.md)",
+  "$ref": "#/$defs/flow",
+  "$defs": {
+    "line": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^\\n\\r]*(?![\\n\\r])$"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*(?![\\n\\r])$"
+    },
+    "fragment": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\\.md(?![\\n\\r])$"
+    },
+    "flow": {
+      "type": "object",
+      "required": ["schema", "flow", "title", "description", "entry", "judges", "prose", "render", "nodes", "edges"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": {"const": 3},
+        "flow": {"$ref": "#/$defs/id"},
+        "profile": {"$ref": "#/$defs/id"},
+        "title": {"$ref": "#/$defs/line"},
+        "description": {"$ref": "#/$defs/line"},
+        "entry": {"$ref": "#/$defs/id"},
+        "judges": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/id"}
+        },
+        "prose": {"$ref": "#/$defs/fragment"},
+        "render": {
+          "type": "object",
+          "required": ["entry_max_bytes"],
+          "additionalProperties": false,
+          "properties": {
+            "entry_max_bytes": {"type": "integer", "minimum": 1}
+          }
+        },
+        "nodes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/node"}
+        },
+        "edges": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/edge"}
+        }
+      }
+    },
+    "node": {
+      "type": "object",
+      "required": ["id", "title", "prose", "produces", "outcome_contract", "footprint"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "atom_id": {"type": "string", "pattern": "^atom:[0-9a-f]{32}(?![\\n\\r])$"},
+        "title": {"$ref": "#/$defs/line"},
+        "prose": {"$ref": "#/$defs/fragment"},
+        "deliver": {"enum": ["inline", "on-entry"]},
+        "produces": {"anyOf": [{"$ref": "#/$defs/line"}, {"type": "null"}]},
+        "outcome_contract": {
+          "type": "object",
+          "required": ["intended_outcome", "produced_artifact", "expected_effect", "verification_receipt"],
+          "additionalProperties": false,
+          "properties": {
+            "intended_outcome": {"$ref": "#/$defs/line"},
+            "produced_artifact": {"$ref": "#/$defs/line"},
+            "expected_effect": {"$ref": "#/$defs/line"},
+            "verification_receipt": {"$ref": "#/$defs/line"}
+          }
+        },
+        "footprint": {
+          "type": "object",
+          "required": ["touches", "needs"],
+          "additionalProperties": false,
+          "properties": {
+            "touches": {"type": "array", "items": {"$ref": "#/$defs/line"}},
+            "needs": {"type": "array", "items": {"$ref": "#/$defs/line"}}
+          }
+        }
+      }
+    },
+    "edge": {
+      "type": "object",
+      "required": ["id", "from", "to", "artifact", "check", "judge", "record"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "from": {"$ref": "#/$defs/id"},
+        "to": {"$ref": "#/$defs/id"},
+        "back": {"type": "boolean"},
+        "why": {"$ref": "#/$defs/line"},
+        "artifact": {"$ref": "#/$defs/line"},
+        "check": {"$ref": "#/$defs/line"},
+        "judge": {"$ref": "#/$defs/id"},
+        "record": {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": {"type": "string"}
+          }
+        },
+        "prose": {"$ref": "#/$defs/fragment"}
+      }
+    },
+    "record-log": {
+      "type": "object",
+      "required": ["kind", "write"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"const": "log"},
+        "write": {"$ref": "#/$defs/line"},
+        "example": {"$ref": "#/$defs/line"}
+      }
+    },
+    "record-artifact": {
+      "type": "object",
+      "required": ["kind", "what", "read_back"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"const": "artifact"},
+        "what": {"$ref": "#/$defs/line"},
+        "read_back": {"$ref": "#/$defs/line"}
+      }
+    },
+    "record-exchange": {
+      "type": "object",
+      "required": ["kind", "what"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"const": "exchange"},
+        "what": {"$ref": "#/$defs/line"}
+      }
+    },
+    "record-derived": {
+      "type": "object",
+      "required": ["kind", "from"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"const": "derived"},
+        "from": {"$ref": "#/$defs/line"}
+      }
+    }
+  }
+}

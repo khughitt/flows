@@ -24,9 +24,40 @@
       },
       "anyOf": [{"required":["session"]},{"required":["message"]}]
     },
+    "delegated": {
+      "type": "object",
+      "required": ["decider", "grant", "at"],
+      "additionalProperties": false,
+      "properties": {
+        "decider": {"enum":["reviewer", "agent"]},
+        "grant": {
+          "$ref": "urn:flows:review-record:1#/$defs/line"
+        },
+        "words": {
+          "$ref": "urn:flows:review-record:1#/$defs/prose"
+        },
+        "session": {
+          "$ref": "urn:flows:review-record:1#/$defs/line"
+        },
+        "message": {
+          "$ref": "urn:flows:review-record:1#/$defs/line"
+        },
+        "round": {
+          "$ref": "urn:flows:review-record:1#/$defs/round"
+        },
+        "at": {
+          "$ref": "urn:flows:review-record:1#/$defs/time"
+        }
+      },
+      "anyOf": [{"required":["session"]},{"required":["message"]},{"required":["round"]}]
+    },
+    "taskDecision": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
     "decision": {
       "type": "object",
-      "required": ["type", "finding", "choice", "human"],
+      "required": ["type", "finding", "choice"],
       "additionalProperties": false,
       "properties": {
         "type": {"const":"decision"},
@@ -39,8 +70,11 @@
         "why": {
           "$ref": "urn:flows:review-record:1#/$defs/prose"
         },
-        "human": {"$ref":"#/$defs/human"}
-      }
+        "human": {"$ref":"#/$defs/human"},
+        "delegated": {"$ref":"#/$defs/delegated"},
+        "task_decision": {"$ref":"#/$defs/taskDecision"}
+      },
+      "oneOf": [{"required":["human"]},{"required":["delegated"]}]
     },
     "address": {
       "type": "object",
@@ -151,7 +185,7 @@
     },
     "adoption": {
       "type": "object",
-      "required": ["type", "revision", "scope", "human"],
+      "required": ["type", "revision", "scope"],
       "additionalProperties": false,
       "properties": {
         "type": {"const":"adoption"},
@@ -161,12 +195,15 @@
         "scope": {
           "$ref": "urn:flows:review-record:1#/$defs/prose"
         },
-        "human": {"$ref":"#/$defs/human"}
-      }
+        "human": {"$ref":"#/$defs/human"},
+        "delegated": {"$ref":"#/$defs/delegated"},
+        "task_decision": {"$ref":"#/$defs/taskDecision"}
+      },
+      "oneOf": [{"required":["human"]},{"required":["delegated"]}]
     },
     "boundAdoption": {
       "type": "object",
-      "required": ["type", "revision", "scope", "human"],
+      "required": ["type", "revision", "scope"],
       "additionalProperties": false,
       "properties": {
         "type": {"const":"adoption"},
@@ -176,8 +213,11 @@
         "scope": {
           "$ref": "urn:flows:review-record:1#/$defs/prose"
         },
-        "human": {"$ref":"#/$defs/human"}
-      }
+        "human": {"$ref":"#/$defs/human"},
+        "delegated": {"$ref":"#/$defs/delegated"},
+        "task_decision": {"$ref":"#/$defs/taskDecision"}
+      },
+      "oneOf": [{"required":["human"]},{"required":["delegated"]}]
     },
     "submitted": {
       "type": "object",

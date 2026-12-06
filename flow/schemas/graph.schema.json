@@ -134,7 +134,33 @@
         "record": { "$ref": "#/$defs/record" },
         "loop": { "$ref": "#/$defs/loop" },
         "subflow": { "$ref": "#/$defs/subflow" },
-        "stochastic": { "$ref": "#/$defs/stochastic" }
+        "stochastic": { "$ref": "#/$defs/stochastic" },
+        "variants": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/variant" } }
+      }
+    },
+    "variant": {
+      "type": "object",
+      "required": ["id", "path", "artifact", "check", "judge", "closes_on", "record", "obligation"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z]+(-[a-z]+)*$" },
+        "path": { "enum": ["planned-step"] },
+        "artifact": { "type": "string", "minLength": 1 },
+        "check": { "type": "string", "minLength": 1 },
+        "judge": { "enum": ["model", "human", "reviewer", "none"] },
+        "closes_on": { "type": "string", "pattern": "^(artifact|children|message:[a-z-]+|document:[a-z-]+)$" },
+        "record": { "$ref": "#/$defs/record" },
+        "obligation": {
+          "type": "object",
+          "required": ["kind", "from", "to", "closes_on"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "const": "parent_review" },
+            "from": { "type": "string" },
+            "to": { "type": "string" },
+            "closes_on": { "type": "string", "pattern": "^(artifact|children|message:[a-z-]+|document:[a-z-]+)$" }
+          }
+        }
       }
     },
     "backEdge": {

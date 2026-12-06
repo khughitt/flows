@@ -50,12 +50,80 @@ needs a tree token; old notes lacking a verdict can still derive with `no verdic
 but the new-write check rejects them. A done record must end with verification
 and a `retro:` note later in note order. Never backfill adoption onto closed work.
 
-A planned parent needs a plan link and gated children. It becomes implementing
-when any child's effective history has passed scoped. Its own implementing gate
+A planned parent needs a plan link and gated non-dropped children. It becomes
+implementing when a non-dropped child's effective history has passed scoped; `bin/flow-state <id> --json`
+reports that for the task itself as `passed_scoped`. Its own implementing gate
 is valid only as an explicit reopen. Parent verification needs every child closed
 consistently; dropped children are allowed, shelved/ungated/open children are not.
-The parent's own retro and done checks still apply. Historical ungated children
-can therefore make a newly gated parent inconsistent.
+The parent's own retro and done checks still apply. While the effective state
+is planned, the typed message and surface accompany missing-link and ungated-child
+diagnostics. All-dropped steps leave the parent planned and ready for its own
+integration verification.
+
+### Checking a proposed gate
+
+Run `flow-state check <id> "<note>"` before appending a manual gate. It reads the
+task and its immediate children, checks the proposed transition against the last
+effective gate, and derives the result with the proposal added in memory. It
+prints the predicted state on success, or the task and reason on a policy
+refusal (exit 3). A failed task or child read is an error. The one-argument
+form checks the note and any required deferred owners without predicting a
+transition.
+
+Scope with a process and no prior effective gate, or invalidate with a reason
+after design, plan, implementation or verification. Design follows scope and
+requires a spec link. Plan follows design and requires a plan link and filed
+steps. A done child without effective gate history blocks a planned parent's
+scope, design and plan writes. Finish that parent outside flow. A planned gate
+can predict implementing when a non-dropped child has started.
+
+A doing direct leaf starts from scoped. Reopening requires prior verification
+and a reason, plus consistent child closure for a planned parent. Verify a
+direct leaf from implementing or verified. Verify a planned parent from planned,
+implementing or verified, with a plan gate in the current approval sequence and
+consistent closure of its non-dropped children. Verification after a covered-tree
+change can therefore follow a prior verified note directly.
+
+The prediction covers the snapshot read by the command. Worktree fingerprints,
+typed approval evidence and write-time guards belong to their existing writers.
+
+A verified gate whose verdict is `review: deferred to <id>` (the planned-child route
+below) is consistent only when `<id>` is the task's own parent; it is never a review,
+and `flow-state` reports it as `review deferred to <id>`, not as findings. A planned
+parent's own verified gate cannot defer: it closes on its typed whole-branch review,
+whose tree the writer requires to equal the current fingerprint.
+
+The planned-child route serves experimental and pre-release work. A step child closes
+`implementing -> verified` on its own checks and covered tree with
+`flow-gate verdict note <id> --checks <text> --defer-review`, and its parent's
+whole-branch review of the final tree covers it. The writer refuses unless all of these
+hold:
+
+1. the task is `doing`, has `--step`, and its parent's last effective gate is `planned`;
+2. the task has no review of its own: no impl round anywhere in its history and no
+   verified gate other than a deferral (a reviewed child keeps the normal route, also
+   after a reopen);
+3. the parent keeps exactly one same-project worktree on this host (`tasks retained
+   state`), the child's latest implementing gate names it, and the writer runs there;
+4. the parent's latest [plan base record](../flow/gate-notes.md#the-plan-base-record)
+   names the fork commit and a distinct local integration branch, with the fork
+   reachable from both tips and one merge base;
+5. changes between that merge base and the working tree, including untracked
+   files, resolve to registered experimental or pre-release projects. Changed
+   gitlinks and removed project boundaries refuse the route;
+6. `trial-arm protect` does not protect the task.
+
+Publication compares the parent revision used for the eligibility checks under
+the same mutation lock as the child append. A changed parent requires fresh
+evaluation.
+
+The note is
+`gate: verified tree:<f> — checks: <text>; review: deferred to <parent-id>; reviewer: none`.
+A retry whose note is identical to the last gate writes nothing and exits 0; another
+note at the same tree is refused; after more work a new deferral binds the new tree.
+Every verified gate, ordinary or deferred, is appended guarded by the task and
+direct-child revisions `flow-state --write-inputs` evaluated, and a parent whose direct
+child is not closed consistently is refused before anything is written.
 
 Back edges are scoped/invalidated and implementing/reopened notes as defined in
 the grammar. A changed covered tree derives verified work back to implementing
@@ -101,16 +169,48 @@ Objects reject unknown properties; these fields are required unless marked optio
 | edge.closes_on | artifact, children, message:<name>, document:<name>; names use lowercase letters/hyphens |
 | edge.record / derived | null (when `derived: true`), `{note, example}`, or `{command}` |
 | edge.loop / subflow / stochastic | Optional bounded `corrective_review` loop, `per_child` subflow, or `stochastic` policy |
+| edge.variants | Optional `{id, path, artifact, check, judge, closes_on, record, obligation}` list: another way to close the edge on one path (`planned-step`), whose `obligation` (`parent_review`) names the reviewer edge that carries the review it defers |
 | backEdge.from / to / record / why | Source/destination step ids, record or null (`derived: true`), and nonempty reason |
 
 `bin/flow-graph check` requires the direct/planned chains, note gate order, valid
 example notes/back markers, the design/plan human edges and implementation-review
-edge, corresponding schema files, the sole derived back edge verified → implementing,
+edge, the one edge variant (implementing → verified, `deferred-review` on `planned-step`,
+judged by the model, its example a verified gate deferring its review, its obligation the
+implementation-review edge), corresponding schema files, the sole derived back edge verified → implementing,
 unique `atom_id`s, paired step markers in `prose_ref.file`, and active-revision
 `prose_sha256` / `contract_sha256` agreement in `flow/steps/<id>.json`.
+Each step's `prose_ref.file` names its own file, so step blocks may live in more than one.
+
+The native flow uses two files under `skills/flow/`. `SKILL.md` is
+the core read for every task: the `captured`, `scoped`, `implementing`, `verified` and
+`closed` blocks (rules, state and gate tables, stage, worktree entry, where the record
+lives, the review procedure, the stochastic probe and the closing sequence), kept under
+15 KB and citing the global instructions rather than restating them.
+`planned.md` is read from `scoped → designed` on planned work: the
+`designed` and `planned` blocks (the spec and Builder Check, inbox human gates, the plan
+and Plan Reviewer, planned children and the deferred-review route, execution setup, and
+the implementer and batching prompts). Procedural weight in both follows the project
+stage: experimental and pre-release work takes one implementation review with at most
+one scoped re-review after a covered change, step children closing on the
+deferred-review route and an optional plan ledger; supported work, and each flow-trial
+unit through its `read_on`, keeps up to six reviews per gate, a fresh review per child
+and the ledger. Tests follow the invoking checkout's `.tt.toml` at every stage.
+
 `bin/flow-graph refresh-steps` appends new active revision hashes to `flow/steps/*.json`,
 `bin/flow-graph run-probe` executes a bounded `sha256_ranking_v1` Python AST guard-mutation
-probe and writes a receipt outside the covered tree, and `bin/flow-graph check-receipt <path>`
+probe and writes a receipt outside the covered tree. It selects Python guards from regular-file
+blobs in the covered tree, comparing paths and lines with the covered portion of
+the base. Before mutation the disposable copy must match the receipt's tree,
+and the target must be a regular file confined to that copy. Git objects that
+the comparison creates stay in temporary storage, including objects from
+submodule comparisons. Discovery, enumeration, fingerprinting, selection, sandbox preparation and
+the checks share one wall-time budget. A timeout before a verified selection
+records the phase in `preparation_timeout`. The receipt identifies the requested
+tree, sets the pool, selection and effective sample size to null, and records
+zero executed cases. An empty scan qualifies as `not-applicable` only after
+fingerprint verification. After selection, a timeout retains the actual pool
+and marks affected and remaining cases as timed out. Both kinds of timeout
+require an explicit disposition and independent review before verification. `bin/flow-graph check-receipt <path>`
 validates a [stochastic-receipt.schema.json](../flow/schemas/stochastic-receipt.schema.json)
 probe receipt (`sha256_ranking_v1` selection, `pool_sha256`, and outcome dispositions).
 `bin/flow-graph record-retro --entry <file|-> --helped|--hurt --assessor <label>` records one
@@ -122,6 +222,9 @@ observations or the incident's rationale. `--helped` appends an `effectiveness` 
 with `result.mode: "observation"`, limited as a self-report when no session was given;
 `--hurt` appends an incident and requires a session, since incidents carry no limitations.
 The subject names no revision: a retro does not record which step revision was in effect.
+With `--flow <dir>` it records on a flow directory's step record instead and can name the
+revision the judged session read ([flow format](flow-format.md#step-records-and-assessments));
+the run-revision flags are refused without `--flow`.
 It refuses, writing nothing, a malformed entry, a session key without its harness, an
 untagged retro without `--step`, a step the tag and `--step` disagree on or the graph lacks,
 a retro already recorded on any step, a source id already on the sidecar with another
@@ -129,6 +232,27 @@ locator, and a sidecar that fails check before or after the append. Unlike `chec
 `refresh-steps`, it resolves sidecars beside `--graph` (`<root>/flow/graph.json`). One
 curator records at a time; concurrent runs on one sidecar can lose a record.
 Render output is generated; tests compare it with `flow/graph.md`.
+
+### Prospective discussion flow
+
+[flow/discuss/](../flow/discuss/flow.json) describes science's draft-first discussion as
+a second, inactive example. It is a flow directory in core format 3 under the
+`discussion` profile, not a schema 2 graph: a manifest, one prose fragment for the flow
+and one per node, a rendered `SKILL.md` and step records in `flow/discuss/steps/<id>.json`.
+The [flow format](flow-format.md) defines the directory, its check and its rendering.
+Nodes run `request`, `focus`, `agent`, `participant`, `synthesis`; `refused` and `stopped`
+are the other terminals. Nothing installs the directory.
+
+`bin/flow-graph check --flow flow/discuss` checks it, and `just check` runs that. The
+commands without `--flow` (`check`, `render`, `refresh-steps`, `record-retro`) still
+cover only `flow/graph.json` and `flow/steps/`. `tests/test_discuss_graph.py` holds the
+example to the check, including each rule the `discussion` profile adds, and
+`tests/test_discuss_replay.py` replays scripted traces from `tests/fixtures/discuss/`:
+each event names the edge it claims to close, facts are projected from the observations
+so far (simulated science command replies included), and the edge's `predicates` are
+evaluated, rejecting at the first unmet requirement. The fact vocabulary is the
+profile's, in `src/flows/flow_format/profiles/discussion.py`. The format's own tests are
+in `tests/flow_format/`.
 
 
 ## Gate question record and exchange
@@ -154,11 +278,15 @@ question kind. Every listed property is required; nested objects also reject ext
 | decision remaining fields | recommended null; allowOther false; maxLength null |
 | reason item | id/header reason; type text; nonempty prompt ≤1000; options []; recommended null; allowOther false; maxLength 500 |
 
-1. Ask from the gated task's checkout. The artifact must be an existing file; its
-   disk bytes are hashed. A relative path is resolved there; an absolute path can
-   identify an off-tree records document. The reference must remain accessible
-   on that host during take. Ask posts a detached question and prints its id and
-   checkout. Runtime agent identities support claude-code, codex and opencode.
+1. Ask from the gated task's checkout. The offered file must match the governing
+   spec or plan in the Tasks document inventory. A relative path is resolved
+   against the checkout and an absolute path can name an off-tree records file.
+   Ask binds the blob and projects an accepted bundle on the current task and
+   child snapshot before posting. A policy refusal exits 3. With `--dry-run`,
+   success prints the canonical task ID, gate, blob and predicted state without
+   contacting Relay or reserving a round. Normal success posts a detached
+   question and prints its ID and checkout. Keep the file accessible through
+   take. Runtime agent identities support claude-code, codex and opencode.
 2. Human chooses accept/request-changes and may supply a reason. Relay's answer
    carries body.surface, outcome, artifactRevision and values. A decision uses
    values.decision.optionIds; values.reason must be a text item even when empty.
@@ -194,8 +322,8 @@ Use the [runbook](runbooks/typed-gate-live.md) to verify both the note and recei
 
 A reviewer records its own review with `bin/review record <task> <file>`, a typed
 document in the submitted shape of
-[review-record.schema.json](../flow/schemas/review-record.schema.json); dispositions
-and human rulings are separate documents published with `bin/review decide <task>
+[review-record.schema.json](../flow/schemas/review-record.schema.json); dispositions,
+decisions and adoptions are separate documents published with `bin/review decide <task>
 <kind> <n> <file>` in the shape of
 [review-decisions.schema.json](../flow/schemas/review-decisions.schema.json). Both
 schemas reject unknown properties and fields the tool adds. A review is addressed by
@@ -281,21 +409,52 @@ grammar, and publishes `round-<kind>-<n>.json`, `review-<kind>-<n>.json` and
 handoff ending in `files:review-<kind>-<n>.json sha256:<record sha256>`. A collision
 retries from the retry check, at most three times.
 
+A `decision` (a ruling on a decision finding) or an `adoption` (approval of an exact
+file revision, with its scope) is settled by exactly one of `human` or `delegated`, and
+may cite the tasks named decision behind it as `task_decision` (a lowercase UUIDv4).
+
+| Settlement | Meaning |
+| --- | --- |
+| `human` | the user's own ruling: their words verbatim, a session or message, and the time |
+| `delegated` | a settlement under a grant: `decider` reviewer or agent, `grant` (one line citing where the delegation was given; stored, never evaluated), the time, at least one of `session`, `message` or `round` (an adoption's accepting review round), and optional `words`, the delegate's own |
+
+A finding's `decider` stays user or author: delegation is a fact about who settled it.
+Who decided is never a claimed field; `recorded.recorder` says who wrote the set down.
+
 `decide` finds a retry by input digest, then checks the attached record's SHA-256,
-the finding ids, an owner only on a deferral, and a human decision or `decided` only
-on a decision finding. It binds every file revision as `record` does and every tree
-revision to the working fingerprint, and publishes
-`review-<kind>-<n>-decisions-<k>.json` with `review decisions: <kind> round <n> set
-<k> — <type> <count>, …; by: <label>`, a note obs does not count as a round.
+the finding ids, an owner only on a deferral, and a decision or `decided` only on a
+decision finding. A delegated decision needs a user-decider finding with no human
+decision in an earlier set or earlier in the document, and gives no `round`; a
+reviewer's delegated adoption gives the `round` of an accepting review of the same
+kind that bound the same repository, path and blob. Words that are exactly one of a
+finding's option ids fix the event's choice to that id. A cited `task_decision` must be
+a decision of the same task answered by the user, or by the delegate under the same
+grant: a question reply or a suggestion accepted or declined for a decision, an
+approval accepted for an adoption, whose pin names the adopted revision (by sha256
+with the repository-relative path, or for a records file the path without its
+`<prefix>/`; or by commit with the same path holding the adopted blob). Its answer is
+the quote: the event's words and time are the resolution's text and time. It binds every
+file revision as `record` does and every tree revision to the working fingerprint, and
+publishes `review-<kind>-<n>-decisions-<k>.json` with `review decisions: <kind> round
+<n> set <k> — <type> <count>, …; by: <label>` (delegated events counted apart, as
+`delegated decision` and `delegated adoption`), a note obs does not count as a round.
 
 `bin/review show <task> [--kind k] [--round n] [--json]` reads one model, shared with
 the gate: each round's status (recorded, human gate, note only, pre-cutover gate or
-verdict, or damage), each finding's events in note order, its authority (the human's
-decision; else a later human adoption of the exact repository, path and blob a
-disposition names, through `decide` or a typed gate's marker; else proposed or the
-author's) kept apart from its latest outcome, conflicts with a human choice, and later
-rounds' rechecks. A typed gate without a marker shows "approval not linked: repository
-unknown". Publication is atomic on one host; publish a task's reviews and decisions
+verdict, or damage), the adoptions recorded against it (`adoptions`, findings or not),
+each finding's events in note order, its authority kept apart from its latest outcome,
+conflicts with the decision in force (the latest human one, otherwise the latest
+delegated one), and later rounds' rechecks. The authority is the first that applies:
+`human` (the latest human decision); `adopted` (a later human adoption of the exact
+repository, path and blob a disposition names, through `decide` or a typed gate's
+marker); `delegated` (the latest delegated decision); `delegated-adoption` (a later
+delegated adoption of a disposition's revision, with the accepting round's verdict and
+reviewer); else `proposed`, the author's, or none. Each decision event and decided
+authority carries `choice_source`: `words` when the quoted words are the choice (an
+option id or the whole answer), otherwise `recorder`, the recorder's reading. Quotes
+print verbatim; a recorder's reading is marked as such; a delegated settlement names its
+grant and "standing in for the user", never the user. A typed gate without a marker
+shows "approval not linked: repository unknown". Publication is atomic on one host; publish a task's reviews and decisions
 from one coordinating host at a time.
 
 `flow-gate verdict note <id> --checks <text>` takes no files. Its active rounds are
@@ -306,12 +465,16 @@ typed record with its note: an old verdict round is finished with the pre-cutove
 flow-gate, and a note-only round, a marker without a record and a record without a
 note are refused. Each finding's latest disposition must be `addressed`, or for a
 minor `deferred` to an open owner; a user-decider finding also needs the human's
-decision with any disposition choice equal to it. The latest round's tree must be the
+decision, whose choice is the user's quoted words or the option they name exactly
+(`choice_source` `words`), with any disposition choice equal to it. A delegated decision
+and a recorder's reading of the user's words are refused, each with its own message. The latest round's tree must be the
 current fingerprint. The note lists every active round's findings as
 `<severity> <disposition> [<owner>] <n>/<id> <title>` (critical shown as important;
 commas and semicolons in titles become spaces) and the latest round's reviewer label
 without effort, plus its session; `flow-state check` judges it before it is written.
 Old `verdict-<n>.json` attachments stay readable history and keep their round numbers.
+With `--defer-review` it writes the planned-child route's gate instead, reading no
+round and judged against the parent's `plan base:` record (see State derivation).
 
 ## Attended implementation review dispatch
 
@@ -381,8 +544,9 @@ procedure activation are separate steps before opt-in.
 `flow-state`: 0 consistent/valid, 1 operational error, 2 usage, 3 inconsistency or
 malformed note, 4 check input is neither gate nor outcome. `flow-graph`: 0 clean,
 1 error/problems, 2 usage. `flow-gate`: 0 success/accepted, 1 contract/error,
-2 usage, 3 a gate did not pass. Pending/defer, decline, stale, gone and changes
-are not acceptance. A valid typed gate alone does not repair old state history.
+2 usage, 3 an ask preflight refusal or a gate that did not pass. Pending/defer,
+decline, stale, gone and changes are not acceptance. A prediction can change
+between ask and take as records change or another writer reserves a round.
 
 The note bundle and relay consumption are separate operations. A consume failure
 is printed but does not retract recorded notes or necessarily change exit 0;

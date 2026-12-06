@@ -7,7 +7,7 @@
       "atom_id": "atom:1b72e4a05c3849128d6f0a23b4c5d600",
       "produces": "scope-brief",
       "status": ["idea"],
-      "prose_ref": { "file": "skills/flow/SKILL.prospective.md", "marker": "step:captured" },
+      "prose_ref": { "file": "skills/flow/SKILL.md", "marker": "step:captured" },
       "outcome_contract": {
         "intended_outcome": "Triage a captured idea into a scoped task with priority, size, complexity, process, and verification route",
         "produced_artifact": "task record scope brief and metadata (or dropped record when already satisfied elsewhere)",
@@ -24,7 +24,7 @@
       "atom_id": "atom:4a91c0e28b1447d09f3c1208e5a7b601",
       "produces": "spec | worktree",
       "status": ["todo", "doing"],
-      "prose_ref": { "file": "skills/flow/SKILL.prospective.md", "marker": "step:scoped" },
+      "prose_ref": { "file": "skills/flow/SKILL.md", "marker": "step:scoped" },
       "outcome_contract": {
         "intended_outcome": "Settle human intent, approach, verification route, and delivery boundary before code or plan work",
         "produced_artifact": "docs/specs/<date>-<topic>-design.md (planned) | .worktrees/<id> (direct)",
@@ -41,7 +41,7 @@
       "atom_id": "atom:5d83f1b96e254801a74c3109f6b8c702",
       "produces": "plan",
       "status": ["todo", "doing"],
-      "prose_ref": { "file": "skills/flow/SKILL.prospective.md", "marker": "step:designed" },
+      "prose_ref": { "file": "skills/flow/planned.md", "marker": "step:designed" },
       "outcome_contract": {
         "intended_outcome": "Translate the approved spec into right-sized TDD tasks with explicit interfaces, footprints, closure boundary check, and Review Focus",
         "produced_artifact": "docs/plans/<date>-<topic>-plan.md and scoped step child tasks",
@@ -58,7 +58,7 @@
       "atom_id": "atom:6e94a2c07f364912b85d4210a7c9d804",
       "produces": "children",
       "status": ["todo", "doing"],
-      "prose_ref": { "file": "skills/flow/SKILL.prospective.md", "marker": "step:planned" },
+      "prose_ref": { "file": "skills/flow/planned.md", "marker": "step:planned" },
       "outcome_contract": {
         "intended_outcome": "Initialize or reuse the external plan workspace ledger without clobbering recovery state, run pre-flight scan and baseline tests, and enter the child subflow",
         "produced_artifact": "$WORK_ROOT/<project>/<task-id>/plans/<plan-key>/progress.md and first started child",
@@ -75,7 +75,7 @@
       "atom_id": "atom:7f05b3d18a474023c96e5321b8daea05",
       "produces": "covered tree",
       "status": ["doing", "todo"],
-      "prose_ref": { "file": "skills/flow/SKILL.prospective.md", "marker": "step:implementing" },
+      "prose_ref": { "file": "skills/flow/SKILL.md", "marker": "step:implementing" },
       "outcome_contract": {
         "intended_outcome": "Deliver tested code changes, bounded stochastic probe evidence, and fresh-context review records with dispositions bound to covered tree <f>",
         "produced_artifact": "covered working tree <f>, review-impl-<n>.json records, their review-impl-<n>-decisions-<k>.json sets, and stochastic-receipt",
@@ -92,7 +92,7 @@
       "atom_id": "atom:9c4e10a73b824f198d05e6a12f4c8903",
       "produces": "retro",
       "status": ["doing", "todo"],
-      "prose_ref": { "file": "skills/flow/SKILL.prospective.md", "marker": "step:verified" },
+      "prose_ref": { "file": "skills/flow/SKILL.md", "marker": "step:verified" },
       "outcome_contract": {
         "intended_outcome": "Record a step-tagged strategy retro and close the task with covered tree <f> matching index and HEAD",
         "produced_artifact": "retro note, landing commit at tree <f>, and closed task record",
@@ -109,7 +109,7 @@
       "atom_id": "atom:ae16c4e29b584134da7f6432c9ebfb06",
       "produces": null,
       "status": ["done"],
-      "prose_ref": { "file": "skills/flow/SKILL.prospective.md", "marker": "step:closed" },
+      "prose_ref": { "file": "skills/flow/SKILL.md", "marker": "step:closed" },
       "outcome_contract": {
         "intended_outcome": "Preserve rulings and deferred minors, checkpoint retained items, and integrate or report the closed branch cleanly",
         "produced_artifact": "merged branch or unmerged branch disclosure and released worktree record",
@@ -232,7 +232,22 @@
         "mechanism": "randomized_sample",
         "target": "adversarial_mutation_or_live_corpus_probe",
         "default_budget": { "k": 3, "metered_cost_usd": 0 }
-      }
+      },
+      "variants": [
+        {
+          "id": "deferred-review",
+          "path": "planned-step",
+          "artifact": "verification output against the covered tree; a reference to the planned parent whose whole-branch review covers the child",
+          "check": "commands ran against tree <f>; new tests seen to fail; flow-gate verdict note --defer-review finds a declared step of a planned parent, in the parent's worktree, changing early-stage paths only, outside any trial unit, with no active impl round",
+          "judge": "model",
+          "closes_on": "artifact",
+          "record": {
+            "note": "gate: verified tree:<f> — checks: …; review: deferred to <parent-id>; reviewer: none",
+            "example": "gate: verified tree:0123456789abcdef0123456789abcdef01234567 — checks: just test-one tests 12 passed; review: deferred to flows-0a0b0c; reviewer: none"
+          },
+          "obligation": { "kind": "parent_review", "from": "implementing", "to": "verified", "closes_on": "document:review-record" }
+        }
+      ]
     },
     {
       "from": "verified",

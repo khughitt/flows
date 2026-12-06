@@ -5,217 +5,237 @@ description: Use when a project's agent instructions name the flow skill for tas
 
 # flow
 
+<!-- step:captured atom:1b72e4a05c3849128d6f0a23b4c5d600 begin -->
 One task, a few states, a gate on every transition. Inside a state you choose
 the method; at a gate you produce the artifact, run the check, get the judge's
-verdict, and write the record. The record is a note on the task, checked before
-it is written, since a note once written stays in the record:
+verdict, and write the record. Write the manual `scoped` and `implementing`
+gate notes as one command (a separate call starts a shell with `$n` empty):
 
     n="gate: <state> — <evidence>"
-    ~/.agents/bin/flow-state check "$n" && tasks note <id> "$n" --stamp
+    ~/.agents/bin/flow-state check <id> "$n" && tasks note <id> "$n" --stamp
 
-Run both lines as one command: a separate call starts a fresh shell with `$n`
-empty. `check` prints `gate <state>` and exits 0; `malformed: <why>` (exit 3)
-or `not a gate` (exit 4) means fix the note and check it again. Keep `` ` ``,
-`$` and `"` out of the gate text: the shell expands them inside the quotes.
-`--stamp` records this session on the note, so each stage is attributed to the
-session that ran it. Every `gate:` note below is written this way.
-
-`~/.agents/bin/flow-state <id>` tells you where a task is;
-`~/.agents/bin/flow-state fingerprint` names the content you verified.
-`~/.agents/bin` is a directory of links into the owning checkouts; nothing puts the
-script on PATH, so always call it by that path (or `bin/flow-state` when standing
-in `flows`).
+`check` prints the predicted state or the refusal. Keep `` ` ``, `$` and `"` out
+of gate text.
+`flow-gate take` writes `designed` and `planned`; `flow-gate verdict note`
+writes `verified`. `~/.agents/bin/flow-state <id>` tells you where a task is;
+`~/.agents/bin/flow-state fingerprint` names the content you verified. Call
+them by that path (`bin/flow-state` in `flows`): nothing puts them on PATH.
 
 ## Rules
 
-1. **Find the state.** `~/.agents/bin/flow-state <id>`. `outside` means
-   the record predates the flow. An open one is adopted: confirm it is scoped
-   (process set, a body that says outcome, approach, verification — scope it
-   if not), then record `gate: scoped — adopted`. A `done` or
-   `dropped` record is never adopted; nothing is backfilled onto closed work.
-2. **Work freely inside a state.** The state names the artifact you are
-   producing; how you produce it is yours.
+1. **Find the state first.** At pickup, before a worktree or spec, run
+   `flow-state <id>`. `outside`: no gate yet, even if a scope pass set the
+   fields. Drop an open record whose outcome was met elsewhere with no
+   verification left (`tasks drop <id> "<why>"`). Otherwise make sure it is
+   scoped (priority, size, complexity, process; a body stating outcome,
+   approach, verification and `Touches`/`Needs`), then check and stamp
+   `gate: scoped — adopted`. Never adopt a `done` or `dropped` record. Flow
+   runs on tasks that change a code checkout; record-only, research,
+   operational-run and closeout tasks stay outside it.
+2. **Work freely inside a state.** How you produce its artifact is yours.
 3. **Advance only through the gate.** Artifact, check, judge, record, in that
-   order. Never write the record without the gate; never move on without the
-   record.
-4. **Take back edges out loud.** When work in a state shows an earlier gate no
-   longer holds, write `gate: scoped — invalidated: <why>` and say so. Every
-   later approval is gone; on the direct path also `tasks edit --process planned`.
+   order; never the record without the gate, never onward without the record.
+4. **Take back edges out loud.** When an earlier gate no longer holds, write
+   `gate: scoped — invalidated: <why>` and say so. Every later approval is
+   gone; on the direct path also `tasks edit --process planned`.
 5. **Park before you stop.** A turn never ends with the task open and work
-   still owed unless `tasks park <id> "<next step>"` names who acts next; only
-   `closed` needs no park, and a gate record is not one (`gate: implementing`
-   is written on entry, with everything still ahead). A step you own — the
-   fresh-context review at `implementing → verified`, a check you have not
-   rerun, a child not yet dispatched — is parked as *your* next step, never
-   reported as pending for the human; `--waiting-on user` is only for a human
-   gate or an explicit handoff (`--reason review`). The next step is an action
-   and who takes it, never a state ("waiting for next steps"); an unblocked task
-   is not parked between increments. Background work follows AGENTS.md
-   "Processes": nothing the harness does not track is waited on across a turn. The closing message reports
-   what you observed, not what the turn ending implies: which work has stopped,
-   what is still running (a background check, a dispatched child) and how its
-   result is picked up, and who acts next — "Task 7 is committed; its review
-   has not run; nothing is running" — never "review is underway". A host
-   pointer a live test repointed into the worktree (a launcher symlink, a
-   service unit, a config include) is restored before the park, or the park
-   note names it; the next session must not inherit it unknowingly.
-6. **Retro before done.** Two or three lines, `tasks note <id> "retro: …"`, on
-   which pattern helped or hurt on this task. `~/.agents/bin/retros` lists the
-   retros of every registered project, newest first (`--since <date|Nd|Nw>`,
-   `--project <prefix>`, `--json`); it is what the curation pass reads. A lesson
-   about the tooling rather than the task is also feedback (the Feedback section
-   of the global instructions): file it and put the returned id in the retro.
-   A review that arrives on the spec, plan, or implementation is also a `review:`
-   round and a follow-up to closed work carries `concerns:` (the Task notes
-   section of the global instructions); the `verified` gate's `review:` field
-   records dispositions and is not a round.
+   owed unless `tasks park <id> "<next step>"` names who acts next; only
+   `closed` needs no park. A step you own (the review, a rerun, an undispatched
+   child) is your next step, not the human's. The global instructions hold the
+   rest: park and turn-end reports (Decisions, Common decisions), background
+   work and `host-load` (Processes), repointed host pointers (Git), retained
+   items (supported-workflow.md, Retained items and plan workspaces).
+6. **Retro before done.** `tasks note <id> "retro: [<step>] …"`: which pattern
+   helped or hurt and its observable effect. A tooling lesson is also
+   feedback (global Feedback); put its id in the retro. Reviews of a spec,
+   plan or implementation are `review:` rounds, follow-ups to closed work
+   carry `concerns:` (global Task notes); the `verified` gate's `review:`
+   field records dispositions, not a round.
+<!-- step:captured atom:1b72e4a05c3849128d6f0a23b4c5d600 end -->
 
+<!-- step:scoped atom:4a91c0e28b1447d09f3c1208e5a7b601 begin -->
 ## States
 
-| State | Meaning | Status allowed |
+| State | Meaning | Status |
 | --- | --- | --- |
 | `captured` | unscoped idea | `idea` |
-| `scoped` | p/size/complexity/process chosen, work understood | `todo`, `doing` |
-| `designed` | spec exists and the human reviewed it | `todo`, `doing` |
-| `planned` | plan reviewed, steps filed as children, none started | `todo`, `doing` |
+| `scoped` | gate recorded; p/size/complexity/process chosen | `todo`, `doing` |
+| `designed` | human-reviewed spec | `todo`, `doing` |
+| `planned` | reviewed plan, steps filed as children | `todo`, `doing` |
 | `implementing` | code changing in a task worktree | leaf `doing`; parent `todo`/`doing` |
-| `verified` | checks ran against a named covered tree, fresh-context review done | leaf `doing`; parent `todo`/`doing` |
-| `closed` | retro written, `tasks done` in the landing commit | `done` |
+| `verified` | checks on a named covered tree; reviewed, or deferred to the parent | leaf `doing`; parent `todo`/`doing` |
+| `closed` | retro, `tasks done` in the landing commit | `done` |
 
-`doing` before `implementing` is a claim, nothing more; a parent's status is
-only ever a claim and says nothing about its phase. `blocked` counts as
-`todo`. `park`/`start` keep the state.
+`doing` before `implementing` is a claim; `blocked` counts as `todo`.
 
 ## Gates
 
-| From → To | Artifact | Check | Judge | Record |
-| --- | --- | --- | --- | --- |
-| captured → scoped | scope brief in the body | `tasks check` clean; p/size/complexity/process set | you | `tasks edit … --process`, `gate: scoped` |
-| scoped → designed (planned) | design spec | file exists, no placeholders | **human** | `tasks edit --spec`, `gate: designed <path>` |
-| designed → planned (planned) | plan with `### Task N:` headings, one child per heading filed scoped | `tasks check` clean | **human** | `tasks edit --plan`, children with `--step`, `gate: planned <path>` |
-| scoped → implementing (direct) | task worktree | `git worktree list` | you | `tasks start`, `gate: implementing <worktree>` |
-| implementing → verified | verification output; each review finding with severity and disposition | commands ran against covered tree `<f>`; tests exist before the code they cover, and each new test was seen to fail against a targeted break of the behaviour it checks; code that reads a live store (task records, session stores, an index) ran over every record of the real store it reads, and `checks:` names that run; `flow-state check` passes on the note before it is written (see the gate-note grammar below) | a reviewer without your context, dispatched by you, read the diff at `<f>` against the raw evidence it rests on (sources, transcripts, records, not your summary), hand-traced its hardest assertions, and tried its failure paths and, where it touches files or hooks, the delete and rename cases; then you | `gate: verified tree:<f> — checks: <commands and results, without ";">; review: none \| <severity> <disposition> [<owner-id>] <text>, …; reviewer: <harness/model \| harness \| human \| none> [session:<harness:id>]` |
-| verified → closed | retro, the landing commit | `tasks check` clean; covered tree still `<f>` | you | `retro:`, `tasks done`, one commit (below) |
+| From → To | Check | Judge | Record |
+| --- | --- | --- | --- |
+| captured → scoped | `tasks check` clean; scope set | you | `gate: scoped` |
+| scoped → designed (planned) | spec, builder check | **human** | typed gate (`planned.md`) |
+| designed → planned (planned) | plan, children, plan reviewer | **human** | typed gate (`planned.md`) |
+| scoped → implementing (direct) | `git worktree list` | you | `gate: implementing <worktree>` |
+| implementing → verified | checks ran on covered tree `<f>`; each new test seen to fail against a targeted break; live-store code ran over every record of the real store (`checks:` names it); probe when applicable | a fresh-context reviewer read the diff at `<f>` against raw evidence, hand-traced its hardest assertions and tried failure, delete and rename paths; then you | review rounds, dispositions, derived gate |
+| verified → closed | `tasks check` clean; tree still `<f>` | you | `retro:`, `tasks done`, one commit |
 
-The gate-note grammar is at `flow/gate-notes.md` under the registered flows
-checkout. Run `tasks resolve flows --json`, verify that `results` contains
-exactly one row with `status: "resolved"`, and open `flow/gate-notes.md`
-relative to that row's `root`.
+For note grammar, read `flow/gate-notes.md` from the resolved
+`tasks resolve flows --json` root.
 
-A finding is `important` or `minor`, `addressed` or `deferred`; its text has no
-comma or semicolon. The `checks:` text has no semicolon either, since `;` separates
-the fields: join its commands with commas or "and". `important deferred` is not
-a verdict: address it or do not write the gate. A deferred finding names its
-owner, the open task that takes it up, as the first token of its text:
-`minor deferred flows-0a0b0c rename the helper`. File that follow-up (or pick an
-open task that covers it) before the gate, from the main checkout or the task
-worktree: `flow-state check` reads the owner in both. It refuses a deferred
-finding with no owner id, or one whose owner is closed in either checkout or
-found in neither (done, dropped, moved or not found; for a moved owner, name
-the id it moved to). The reviewer label says what
-kind of reviewer was used and nothing more; add `session:<harness:id>` when the
-reviewer ran in its own session (a Codex thread, a cross-harness review). A
-Claude Code subagent shares your session id, so it gets the label only. A bare
-harness (`codex`) means the reviewer's model could not be verified; never guess
-one. `none` means no independent review happened; the skill does not close on it.
+## Stage
 
-## Planned parent and children
+Use `tasks where <path>` at scoping (global Decisions, Project maturity).
+Experimental and pre-release take early rules. Supported work and trial units
+through `read_on` (`~/.agents/bin/trial-arm protect <id>`) take supported rules.
+Every stage keeps states, checked gate notes, typed human gates, the
+fingerprint and closing sequence, the retro, one fresh review at `verified`.
+Tests follow the `.tt.toml` at the invoking checkout's Git top level (global
+Tests), not the stage; RED → GREEN is mandatory for every correction. Hygiene
+is the project's declared route, not a hard-coded `just check`.
 
-The parent reaches `planned`; its children are filed there with `--parent`,
-`--step`, `--complexity`, `--process` and a body that is their scope brief,
-plus `gate: scoped — step of <parent> plan`. Each direct child runs
-`implementing → verified → closed` in the parent's worktree. The parent is
-`implementing` from the first child that starts until its own integration
-verification (whole branch, full suite, one fresh review of the combined
-diff), which needs every child closed. A child whose invalidation changes the
-plan writes `gate: scoped — invalidated` on the parent too. A child's
-implementer may commit before its review, as subagent-driven development does;
-the child's closing commit then carries its `tasks/` changes and whatever is
-still uncommitted (see Closing sequence).
+## Working in `scoped`
 
-Any brief that hands work to an implementer (a child's scope brief, a subagent
-dispatch) carries the contract the piece must satisfy, or its path, and a
-one-line why for each detail that looks removable: an implementer who does not
-know why a detail exists simplifies it away.
+Once `flow-state` says `scoped` (rule 1), before code or a planned spec,
+create, lock and hydrate `.worktrees/<id>` (global Git). Move the claim
+(`tasks -C .worktrees/<id> start <id>`). Record `retained:` as Retention-1
+JSON (`"version":1`) per `~/.agents/skills/references/retained-item-records.md`.
+Run the direct baseline now. For planned work, read `planned.md` first and
+record the parent's plan base at `git worktree add`.
+<!-- step:scoped atom:4a91c0e28b1447d09f3c1208e5a7b601 end -->
 
+<!-- step:implementing atom:7f05b3d18a474023c96e5321b8daea05 begin -->
 ## Where the record lives
 
-In an in-tree project (`tasks where` says `"kind": "in-tree"`), from
-`git worktree add` until the merge, the task's record lives in the
-worktree it works in (a direct child's is its parent's; a planned child with
-its own worktree uses that one), because the record lands with the code. Read
-and write it there, from inside the worktree or with
-`tasks -C .worktrees/<name>` and `flow-state` run inside it: the main
-checkout's copy is as of the last merge, and a note written to it diverges and
-comes back as a merge conflict. `start` and `park` write the record too, so
-run them there; only the claim they take or release is shared across
-checkouts. A note on another task (a planned child invalidating its parent)
-goes where that task's record lives. Every brief you dispatch gives
-absolute worktree paths and says to stop on a failed `cd` rather than fall
-back to another directory.
+In-tree (`tasks where`: `"kind": "in-tree"`): from `git worktree add` to the
+merge the record lives in the worktree (a step child's is its parent's) and
+lands with the code. Run `tasks` (`-C .worktrees/<name>`), `start`, `park` and
+`flow-state` there; a note written in the main checkout returns as a merge
+conflict. Only the claim is shared. Briefs give absolute worktree paths and
+stop on a failed `cd`.
 
-In a linked checkout (`tasks where` says `"linked": true`) the record has one
-copy, in the project's root in the overlay repository, and every checkout reads
-and writes that copy. Add the worktree in the code checkout and run
-`tasks start <id>` there to move the claim. Run `flow-state` and every
-fingerprint in that code worktree, never in the overlay: the overlay's records
-sit below its top level, so its fingerprint moves with every note. The closing
-sequence's one commit becomes two, code first: the code commit in the code
-repository, then the matching commit of `<prefix>/tasks/` and the documents in
-the overlay. Task ids never appear in the code repository: its commits,
-branches, pull requests and docs cite the repository's own issue key when there
-is one.
+Linked (`"linked": true`): one record copy in the overlay. Add the worktree in
+the code checkout, `tasks start <id>` there, and run `flow-state` there, never
+in the overlay. The closing commit is two, code first, then the overlay's
+`<prefix>/tasks/` and documents. No task ids in the code repository.
 
-In a detached project (`"kind": "detached"`) the record has one copy under
-the project's `records`, whatever branch the code is on: every checkout and
-worktree reads and writes that copy, and the paragraph above does not apply.
-Add the worktree in the code checkout and run `tasks start <id>` there to move
-the claim. Run `flow-state` and every fingerprint in that code worktree; the
-fingerprint covers the whole tree, since none of the record sits in it. The
-closing sequence becomes the code commit, then `tasks done`, whose record
-commit lands in the records repository: in that order, so the done note's
-provenance follows the landed code. Task ids may appear in a detached
-project's commits and branches.
+Detached (`"kind": "detached"`): one copy under the project's `records`. Add
+the worktree and fingerprint in the code checkout (the whole tree is covered).
+Close with the code commit, the head check, then `tasks done`, which commits
+the record.
 
+## Working in `implementing`
+
+Watch each new test fail (RED) for the expected reason before the code
+(GREEN). Break the behaviour on the branch, never through a stash (that runs
+against the base), and keep the RED output. Code that reads a live store
+sweeps the real store; record the count. Planned children: `planned.md`.
+<!-- step:implementing atom:7f05b3d18a474023c96e5321b8daea05 end -->
+
+Use the native reviewer by default. Band serves only an operator-designated
+attended occurrence, under `review dispatch` in `docs/flow-machine.md`; resolve
+its receipt and drain before the gate. Protected trials dispatch directly.
+
+<!-- step:verified atom:9c4e10a73b824f198d05e6a12f4c8903 begin -->
+## The verified gate from review records
+
+Run the registered flows root's `bin/review` by path from the worktree;
+`docs/flow-machine.md` there (**Review records and decisions**) has the JSON
+and failure contract. First read `review show <id> --kind impl` and the notes:
+active rounds follow the last gate note. Resolve an incomplete record before a
+new round; finish an earlier-procedure window under that procedure.
+
+1. **Prepare.** Rerun the checks on the tree you will gate, settle every case
+   a test names, and sweep for any pattern you fixed in one place. For direct
+   work, record 3–5 task-specific failure modes or boundary inputs in Review
+   Focus before verification and pin a test to each.
+2. **Review.** Give the reviewer (prompt below) the `fingerprint` tree. It
+   publishes its round with `<flows-root>/bin/review record <id> <file>`
+   before you act (else record its JSON with `--fallback-for
+   <harness>:<session>`).
+3. **Correct.** The gate binds to the tree the latest review read, so any
+   covered change after it, a minor fix included, needs a review of the new
+   tree. Tests show a fix works; the re-review shows a reviewer read the
+   gated tree.
+   - *Early:* settle every finding before touching code. Important ones go into one
+     RED → GREEN fix pass; a minor joins it or is deferred to an open owner.
+     A disposition in task records alone needs no re-review. If covered
+     content changed, one scoped re-review of the fix (prompt below) is the
+     next round. If it leaves an important finding, or more covered change is
+     needed, park `--waiting-on user --reason decision` with a recommendation.
+   - *Supported, trial units:* up to 6 reviews (`review: impl round 1..6`); each round is
+     one fix pass for its important findings and one scoped re-review; minors
+     are `minor (deferred)` ledger lines with an owner. Round 6 still open:
+     park `--waiting-on user --reason decision`.
+4. **Decide.** `<flows-root>/bin/review decide <id> impl <round> <file>`
+   (`flow/schemas/review-decisions.schema.json`): address critical and
+   important findings; a deferred minor names its open owner; a user-decided
+   finding records the person's own ruling, their words as the choice or the
+   option id they name. A delegated decision or your reading of their words
+   does not pass the gate.
+5. **Derive.** It needs every active round's record and dispositions and a
+   latest review on the current fingerprint:
+
+       ~/.agents/bin/flow-gate verdict note <id> --checks "<commands and results, no semicolons or newlines>"
+
+An early-stage planned step child that qualifies (`planned.md`, **Children's
+verified gate**) instead closes on its checks with `--defer-review`; the
+gate says `review: deferred to <parent-id>`, which is not a review.
+
+## Stochastic probe (`stochastic-receipt`)
+
+For Python parser, state reducer, validator, CLI contract or store reader
+changes, probe `if`/`elif` guards in regular files in `<f>` (`ast_if_guard_disable_v1`).
+Non-Python changes use targeted manual breaks.
+`~/.agents/bin/flow-graph run-probe --task <id> --base <base-sha> --head-tree <f> --output <dir>/stochastic-receipt.json [--file <rel-path> ...] -- <test-cmd>`
+(k 3, 60 s, `$0.00`). Triage, then `check-receipt <receipt>`. Empty pool:
+`not-applicable`. Give equivalent or invalid mutants a rationale. Kill
+`survived_behavior_change` with a new RED → GREEN test before advancing.
+For `timeout` or `infra_error`, set `disposition` to `retried_narrower:` or
+`deferred_with_reason:` before advancing. In `--checks`, e.g. `stochastic_probe 2/2
+complete (1 killed, 1 equivalent_or_redundant, pool e4c321dc)`.
+
+### Fresh-Context Code Reviewer Prompt
+
+```text
+You are performing a fresh-context independent code review for task <TASK_ID> in <WORKTREE_ABS_PATH> at covered tree `<TREE_F>`.
+Read the raw evidence: the spec/plan/brief, `git diff <BASE_SHA> <TREE_F> --` (a corrective re-review: `git diff <PREV_REVIEWED_TREE> <TREE_F> --`; never `<BASE_SHA>..HEAD`; in-tree, ignore the excluded tasks/, docs/specs/, docs/plans/), tests and receipts, not the implementer's summary.
+Confirm you have a shell, then execute as well as read: hand-trace the hardest assertions, run hostile and boundary inputs and the downstream consumer, try delete/rename/symlink cases where files or hooks are touched, and check every `Review Focus` item.
+Write your full report to <REPORT_PATH>. Write your review as JSON outside the covered tree in the submitted shape of <FLOWS_ROOT>/flow/schemas/review-record.schema.json (`artifact` `{"kind": "impl", "ref": {"tree": "<TREE_F>"}}`; findings with severity critical|important|minor and kind defect|decision; `verdict`, `summary`, `prior` rechecks, `consequences`, `limits` naming what you did not run; omit `round`, `reviewer`, `recorded`, `input_sha256`, `repository`, `blob`), and as your last step run `<FLOWS_ROOT>/bin/review record <TASK_ID> <JSON_PATH>` from <WORKTREE_ABS_PATH>; end with the handoff it prints. If it cannot run, return the JSON in a fenced block and say why.
+```
+<!-- step:verified atom:9c4e10a73b824f198d05e6a12f4c8903 end -->
+
+<!-- step:closed atom:ae16c4e29b584134da7f6432c9ebfb06 begin -->
 ## Closing sequence
 
-`<f>` is `~/.agents/bin/flow-state fingerprint` at the moment verification ran. It hashes
-the working tree, uncommitted edits included, minus `tasks/`, `docs/specs/`,
-`docs/plans/` (in a linked or detached checkout, minus nothing: those paths are the code's own); a
-dirty submodule makes it refuse until clean.
+`<f>` is `flow-state fingerprint` when verification ran: the working tree with
+uncommitted edits, minus `tasks/`, `docs/specs/`, `docs/plans/` (linked or
+detached: minus nothing); a dirty submodule refuses.
 
-1. Verify; any fix moves `<f>`, so re-run until the checks pass on the tree you will land.
-2. `n="gate: verified tree:<f> — checks: …; review: …; reviewer: …"` (the shape above), then `~/.agents/bin/flow-state check "$n" && tasks note <id> "$n" --stamp && ~/.agents/bin/flow-state <id>`; the last must print `verified (findings: …)`, not `inconsistent`, and exits 3 on `inconsistent`, so the chain stops there; a changed tree prints `implementing (… covered content changed)` and exits 0, which step 4 catches
-3. `tasks note <id> "retro: …"`
-4. Stage what will land; require `fingerprint --index` = `fingerprint` = `<f>` (both via `~/.agents/bin/flow-state`). A half-staged file fails here — fix it before anything is closed.
-5. `tasks done <id> "…"`; stage the `tasks/` change (linked: `<prefix>/tasks/` in the overlay; detached: nothing, `tasks done` commits in the records repository).
-6. One commit: code and every `tasks/` change from 2–5 (linked: the code commit, then the overlay commit; detached: the code commit alone, taken before step 5's `tasks done`).
+1. Verify; any fix moves `<f>`, so rerun until the checks pass on the tree you will land.
+2. Derive the gate. `~/.agents/bin/flow-state <id>` must say `verified (…)`;
+   `inconsistent` exits 3, a changed tree says `implementing (… changed)`.
+3. Retro: `tasks note <id> "retro: [<step>] <pattern> — <observable effect>"`.
+4. Stage what lands; require `fingerprint --index` = `fingerprint` = `<f>`
+   (a half-staged file fails here: fix it before closing anything).
+5. `tasks done <id> "…"`; stage the `tasks/` change (linked: in the overlay).
+6. One commit of code and every `tasks/` change from 2–5 (linked: code, then overlay).
 7. `~/.agents/bin/flow-state fingerprint --head` must equal `<f>`.
+8. Keep each `Ruling:` (with `Why:`, `Cost:`) and `minor (deferred)` line in
+   the record, then release the worktree under the global Git rules and the
+   retained-item check. A step child in its parent's worktree releases
+   nothing: the parent keeps it until its own close.
 
-Code may already be committed before step 1: a series of commits during `implementing`
-is normal, as a subagent-driven implementer commits before its review. The review then
-reads that range at `<f>`, and step 6's commit carries the `tasks/` changes plus whatever
-is still uncommitted. What matters is that nothing covered changes between step 1 and
-step 6.
+Detached: after 4, commit the code, require step 7, then run `tasks done`.
 
-If 7 fails, or the commit itself fails for a reason that needs a covered
-change: `tasks edit <id> --status todo`, `tasks start <id>`, then record
+Earlier commits are fine: the review reads the range at `<f>`; nothing covered
+may change between steps 1 and 6.
+
+If 7 fails, or the commit fails for a reason needing a covered change: if
+`tasks done` ran, `tasks edit <id> --status todo` and `tasks start <id>`; record
 `gate: implementing — reopened: commit <sha> landed tree:<g>, verified tree:<f>`
-(head check failed) or
-`gate: implementing — reopened: commit failed: <reason>, verified tree:<f>`
-(commit failed), and start again at 1. A commit that failed for a reason outside the covered
-tree (signing, a hook's own dependency) is retried at 6 with no reopening note — after
-`~/.agents/bin/flow-state fingerprint` still reads `<f>`; if it does not, the tree changed
-and you are back at 1. In a linked checkout, a failed overlay commit after the code
-commit landed is retried alone; fixing the record it carries (a `tasks check` finding)
-is part of that retry, not a reopening.
-
-## Opting in
-
-One line in a project's `AGENTS.md`:
-
-> This project uses the `flow` skill for task work. Superpowers process skills
-> (brainstorming, writing-plans, executing-plans) do not trigger here; their
-> implementation skills may be used inside a state when they fit.
-
-The reference machine is `docs/flow-machine.md` in the `flows` checkout.
+or `gate: implementing — reopened: commit failed: <reason>, verified tree:<f>`,
+and restart at 1. A failure outside the covered tree (signing, a hook's own
+dependency) retries step 6 without reopening, once `fingerprint` still reads
+`<f>`. A failed overlay commit after the code commit is retried alone, a
+`tasks check` fix to its record included.
+<!-- step:closed atom:ae16c4e29b584134da7f6432c9ebfb06 end -->

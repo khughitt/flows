@@ -8,7 +8,8 @@ import tempfile
 from flows import task_records
 from flows.commands.refusal import Refusal
 from flows.review import decisions, identity, rounds
-from flows.review.artifacts import BindingError, bind_revision
+from flows.review.artifacts import BindingError, bind_revision, blob_at
+from flows.review.citations import check_citations
 from flows.review.contracts import ContractError, encode, parse_decisions, validate_stored_decisions
 
 __all__ = ["decide"]
@@ -61,6 +62,17 @@ def _bind_events(task_id, kind, events, checkout):
     return bound
 
 
+def _check_bound(kind, events, show, checkout):
+    """The rules that read bound revisions or other records: an adoption's accepting round and
+    each `task_decision` (design sections 2 and 3)."""
+    try:
+        decisions.check_adoption_rounds(events, kind, rounds.stored_reviews(show, kind))
+        check_citations(events, show.get("decisions") or [],
+                        lambda repository, commit, path: blob_at(repository, commit, path, checkout))
+    except ContractError as error:
+        raise Refusal(f"{error}; decisions not recorded") from error
+
+
 def _print(status, decision_set_name, address, number, data):
     print(f"{status} {address} set {number}")
     print(f"files:{decision_set_name} sha256:{sha256(data).hexdigest()}")
@@ -88,11 +100,12 @@ def decide(task_id: str, kind: str, round_no: int, file: Path, checkout: Path) -
             return 0
         review = _review(show, kind, round_no, document)
         try:
-            decisions.check_decisions(document, review.document)
+            decisions.check_decisions(document, review.document, sets)
         except ContractError as error:
             raise Refusal(f"{error}; decisions not recorded") from error
         if events is None:
             events = _bind_events(task_id, kind, document["events"], checkout)
+        _check_bound(kind, events, show, checkout)
         number = decisions.next_set(show, kind, round_no)
         now = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
         stored = {**document, "events": events, "recorded": {"at": now, "recorder": recorder},

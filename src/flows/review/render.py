@@ -1,5 +1,6 @@
 """Render a stored review: the Markdown report, the short handoff and the projected notes."""
 
+import textwrap
 import re
 
 __all__ = [
@@ -171,15 +172,54 @@ def _where(revision):
     return f"{revision['repository']} {revision['path']} blob {revision['blob']}"
 
 
-def _source(human):
-    origin = human.get("session") or human.get("message")
-    return f'"{human["words"]}" ({origin}, {human["at"]})'
+def _origin(source):
+    if "session" in source:
+        return source["session"]
+    return f"message {source['message']}" if "message" in source else f"round {source['round']}"
+
+
+def _source(source):
+    """The decider's words, verbatim, then where and when they were given."""
+    where = f"({_origin(source)}, {source['at']})"
+    return f'"{source["words"]}" {where}' if "words" in source else where
+
+
+def _cited(settled):
+    return f"; tasks decision {settled['task_decision']}" if "task_decision" in settled else ""
+
+
+def _decided(settled, source, delegated):
+    """The attribution of a decision event or of the authority it gives. A delegate's names its
+    grant and never reads as the user's; a recorder's reading of quoted words is marked."""
+    choice = settled["choice"]
+    if settled["choice_source"] == "recorder" and "words" in source:
+        choice += " (recorder's reading)"
+    if not delegated:
+        return f"decided by the human: {choice} — {_source(source)}{_cited(settled)}"
+    return (f'decided by the {source["decider"]} under grant "{source["grant"]}", standing in for the user: '
+            f"{choice} — {_source(source)}; not the user's own decision{_cited(settled)}")
+
+
+def _adopted(adoption):
+    where = _where(adoption["revision"])
+    if adoption["kind"] == "adopted":
+        via = (f"{_source(adoption['human'])}" if adoption["via"] == "decide"
+               else f"through gate message {adoption['message']} ({adoption['surface']})")
+        return (f'adopted by the human ("{adoption["scope"]}") with {where}: {via}; '
+                f"the human approved the revision, not a per-finding ruling{_cited(adoption)}")
+    delegated = adoption["delegated"]
+    review = adoption.get("review")
+    basis = (f"{review['kind']} round {review['round']} {review['verdict']} by {review['reviewer']} ({delegated['at']})"
+             if review else _source(delegated))
+    return (f'adopted by the {delegated["decider"]} under grant "{delegated["grant"]}" ("{adoption["scope"]}") '
+            f"with {where}: {basis}; standing in for the user, not the user's own approval{_cited(adoption)}")
 
 
 def _event(event):
     head = f"set {event['set']}: "
     if event["type"] == "decision":
-        line = f"{head}decided by the human: {event['choice']} — {_source(event['human'])}"
+        delegated = "delegated" in event
+        line = head + _decided(event, event["delegated" if delegated else "human"], delegated)
         return line + (f"; why: {event['why']}" if "why" in event else "")
     line = f"{head}disposition by {event['by']}: {event['outcome']}"
     if "choice" in event:
@@ -194,13 +234,10 @@ def _event(event):
 
 def _authority(authority):
     kind = authority["kind"]
-    if kind == "human":
-        return f"decided by the human: {authority['choice']} — {_source(authority)}"
-    if kind == "adopted":
-        via = (f"{_source(authority['human'])}" if authority["via"] == "decide"
-               else f"through gate message {authority['message']} ({authority['surface']})")
-        return (f'adopted by the human ("{authority["scope"]}") with {_where(authority["revision"])}: {via}; '
-                "the human approved the revision, not a per-finding ruling")
+    if kind in ("human", "delegated"):
+        return _decided(authority, authority, kind == "delegated")
+    if kind in ("adopted", "delegated-adoption"):
+        return _adopted(authority)
     if kind == "proposed":
         return f"proposed by {authority['by']}, not decided"
     if kind == "author":
@@ -221,6 +258,12 @@ def _outcome(outcome):
     return text
 
 
+def _against(conflict):
+    if conflict["kind"] == "human":
+        return f"the human's choice {conflict['decided']}"
+    return f'the {conflict["decider"]}\'s delegated choice {conflict["decided"]} under grant "{conflict["grant"]}"'
+
+
 def _finding_history(finding):
     decides = finding["decision"]["decider"] if finding["kind"] == "decision" else "author"
     lines = [f"  {finding['id']} {finding['severity']} {finding['kind']} ({decides} decides): {finding['title']}",
@@ -233,20 +276,26 @@ def _finding_history(finding):
         "    Events: none"]
     lines.append(f"    Authority: {_authority(finding['authority'])}")
     lines.append(f"    Outcome: {_outcome(finding['outcome'])}")
-    lines += [f"    Conflict: set {c['set']} chose {c['choice']}, which conflicts with the human's choice "
-              f"{c['human_choice']}" for c in finding["conflicts"]]
+    lines += [f"    Conflict: set {c['set']} chose {c['choice']}, which conflicts with {_against(c)}"
+              for c in finding["conflicts"]]
     lines += [f"    rechecked in round {r['round']}: {r['status']} ({r['method']})"
               + (f" — {r['note']}" if "note" in r else "") for r in finding["rechecks"]]
     return lines
 
 
+def _adoptions(round_):
+    if not round_["adoptions"]:
+        return []
+    return ["  Adoptions:", *(f"    set {a['set']}: {_adopted(a)}" for a in round_["adoptions"])]
+
+
 def _history_round(round_):
     head = f"{round_['kind']} round {round_['round']} — {round_['status']}"
     if "findings" not in round_:
-        return [head, *(f"  {text}" for text in round_["notes"])]
+        return [head, *(f"  {text}" for text in round_["notes"]), *_adoptions(round_)]
     lines = [f"{head}; verdict {round_['verdict']} by {round_['reviewer']['label']}; "
              f"files:review-{round_['kind']}-{round_['round']}.json sha256:{round_['record_sha256']}",
-             f"  Revision: {_where(round_['revision'])}"]
+             f"  Revision: {_where(round_['revision'])}", *_adoptions(round_)]
     for finding in round_["findings"]:
         lines += _finding_history(finding)
     if round_["prior"]:
@@ -256,7 +305,7 @@ def _history_round(round_):
     return lines
 
 
-def render_history(history: dict) -> str:
+def render_history(history: dict, *, width: int = 100) -> str:
     lines = [f"# {history['task']}"]
     for round_ in history["rounds"]:
         lines += ["", *_history_round(round_)]
@@ -267,4 +316,9 @@ def render_history(history: dict) -> str:
                       else gate["reason"])
             lines.append(f"  {gate['state']} {gate['kind']} round {gate['round']} (message {gate['message']}, "
                          f"{gate['surface']}): {target}")
-    return "\n".join(lines) + "\n"
+    wrapped = []
+    for line in lines:
+        indent = " " * (len(line) - len(line.lstrip()) + 2)
+        wrapped.extend(textwrap.wrap(line, width=width, subsequent_indent=indent,
+                                     break_long_words=False, break_on_hyphens=False) or [""])
+    return "\n".join(wrapped) + "\n"

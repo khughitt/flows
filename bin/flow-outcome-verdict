@@ -13,8 +13,10 @@ filters nothing: the cohort is obs's.
 import collections
 import json
 import math
+import shutil
 import statistics
 import sys
+import textwrap
 from fractions import Fraction
 
 FACTOR = "skill:flow"
@@ -343,8 +345,11 @@ def conditions(result, report):
     for flow, group in arms.items():
         known = [unit["output_tokens"] for unit in group if unit["output_tokens"] is not None]
         median = _name(statistics.median(known) if known else None)
-        lines.append(f"  {_flow(flow)}: median {median}, total {sum(known)}, "
-                     f"missing {len(group) - len(known)}")
+        missing = len(group) - len(known)
+        total = _name(sum(known) if known else None)
+        if known and missing:
+            total += " (partial)"
+        lines.append(f"  {_flow(flow)}: median {median}, total {total}, missing {missing}")
     lines.append("limitations:")
     lines += [f"  {text}" for text in (*report["limitations"].values(), *LIMITATIONS)]
     return lines
@@ -354,19 +359,24 @@ def _number(value):
     return "-" if value is None or (isinstance(value, float) and math.isnan(value)) else f"{value:.3g}"
 
 
-def render(result, report):
+def render(result, report, *, width=100):
     head = result["choice"] if result["reason"] is None else f"{result['choice']}: {result['reason']}"
     (fd, fn), (od, on) = result["flow"], result["other"]
     counts = (f"flow {fd}/{fn}, no flow {od}/{on}, strata {len(result['entered'])}/{result['strata_total']}, "
               f"p {_number(result['p'])}, OR {_number(result['odds_ratio'])}")
-    lines = [head, counts, *([PROVISIONAL] if result["provisional"] else []), *conditions(result, report)]
+    lines = [head, counts, *([PROVISIONAL] if result["provisional"] else [])]
+    for line in conditions(result, report):
+        if not line.startswith(" ") and line.endswith(":"):
+            lines.append("")
+        lines.extend(textwrap.wrap(line, width=width, subsequent_indent="    ",
+                                   break_long_words=False, break_on_hyphens=False))
     return "\n".join(lines) + "\n"
 
 
 def main():
     try:
         report = json.load(sys.stdin)
-        text = render(verdict(report), report)
+        text = render(verdict(report), report, width=shutil.get_terminal_size((100, 0)).columns)
     except (ReportError, KeyError, TypeError, ValueError) as error:
         print(f"flow-outcome-verdict: {type(error).__name__}: {error}", file=sys.stderr)
         return 2

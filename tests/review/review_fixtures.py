@@ -1,7 +1,6 @@
 """Fixtures shared by the review tests: fake executables, lock observation and submissions."""
 
 from hashlib import sha256
-import importlib.util
 import json
 from pathlib import Path
 import sys
@@ -111,15 +110,6 @@ def attached(show, name):
 def pointer_of(stdout):
     line, = (line for line in stdout.splitlines() if line.startswith("files:review-"))
     return line
-
-
-def load_flow_state():
-    """bin/flow-state as a module, so a test can compare its parser with the package's."""
-    spec = importlib.util.spec_from_loader("flow_state_for_review_tests", loader=None)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    exec(compile(FLOW_STATE.read_text(), str(FLOW_STATE), "exec"), module.__dict__)
-    return module
 
 
 # --- review submissions -----------------------------------------------------------------
@@ -240,3 +230,51 @@ def decide(scratch, project, kind, n, document, name="decisions.json", env=None)
 
 def notes(scratch, project):
     return [note["text"] for note in scratch.show(project["checkout"], project["task"])["task"]["notes"]]
+
+
+# --- delegated settlements ----------------------------------------------------------------
+
+GRANT = "fixture note 2026-12-06T10:00:00Z"
+RECORDER = {"harness": "codex", "session": "codex:fixture", "source": "fixture", "binding": "none"}
+
+
+def delegated(**fields):
+    """A reviewer's settlement under GRANT, given in a peer message unless fields say otherwise."""
+    return {"decider": "reviewer", "grant": GRANT, "message": "conversation://peer", "at": "2026-12-06T10:20:00Z",
+            **fields}
+
+
+def bound_ref(scratch, project, path=None):
+    """A records file revision as `review decide` stores it: repository-relative and bound."""
+    path = path or project["spec"]
+    data = path.read_bytes()
+    return {**file_ref(path, data), "path": path.relative_to(project["records"]).as_posix(),
+            "repository": "fixture:records", "blob": scratch.git(project["records"], "hash-object", path)}
+
+
+def attach_decisions(scratch, project, kind, n, digest, events, number):
+    """A stored decisions set attached by hand: the forms `review decide` does not write yet,
+    shaped as it would publish them."""
+    from flows.review.contracts import encode, validate_stored_decisions
+    document = {**decisions(project, kind, n, digest, events),
+                "recorded": {"at": "2026-12-06T12:00:00Z", "recorder": RECORDER},
+                "input_sha256": sha256(json.dumps(events).encode()).hexdigest()}
+    validate_stored_decisions(document)
+    path = scratch.root / "hand" / f"review-{kind}-{n}-decisions-{number}.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(encode(document))
+    scratch.tasks(project["checkout"], "attach", project["task"], str(path))
+    return document
+
+
+def open_decision(scratch, project, kind, *pin, text=None):
+    """A tasks named decision on the fixture task; its UUID."""
+    result = scratch.tasks(project["checkout"], "decision", "open", project["task"], "--kind", kind,
+                           "--origin", "workflow", "--text", text or f"Settle this {kind}?", *pin)
+    return result["decision"]["id"]
+
+
+def answer(scratch, project, decision, flag, text):
+    """The user's answer to a named decision; the resolution's time."""
+    result = scratch.tasks(project["checkout"], "decision", "answer", project["task"], decision, flag, text)
+    return result["resolution"]["at"]

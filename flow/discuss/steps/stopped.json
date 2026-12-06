@@ -1,0 +1,313 @@
+{
+  "schema": 1,
+  "id": "atom:c82defc36ce21ccf54e28caf15107745",
+  "step_id": "stopped",
+  "title": "Account for an ended attempt",
+  "state": "active",
+  "purpose": {
+    "text": "End writes with a closing message listing every mint, every verified pin, the failed operation and the unfinished work.",
+    "basis": "observed",
+    "sources": [
+      "src:science-discuss",
+      "src:science-structure",
+      "src:discussion-design"
+    ]
+  },
+  "impact": {
+    "tier": "work",
+    "categories": [
+      "failure-exit",
+      "mint-accounting"
+    ],
+    "reason": "Prospective candidate; inactive. End writes with a closing message listing every mint, every verified pin, the failed operation and the unfinished work."
+  },
+  "relations": [],
+  "revisions": [
+    {
+      "prose_sha256": "b97358f0acf8e9fe03a2e32015728ed02f4f08826c9dc5b1ca83861bfe1a525c",
+      "contract_sha256": "d013cb743b7760cbd6d127cbb00e3befab8b6884977e22be31ec8ed8a371fb19",
+      "prose_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "skills/discuss/SKILL.prospective.md",
+        "revision": null,
+        "reference": "step:stopped marker block"
+      },
+      "contract_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "flow/discuss/graph.json",
+        "revision": null,
+        "reference": "steps[id=stopped] and outgoing edges"
+      }
+    },
+    {
+      "prose_sha256": "1f87941eeb48756ca6d9312d568c3e057b9d6ba35a99c6cbe40690398194517b",
+      "contract_sha256": "d013cb743b7760cbd6d127cbb00e3befab8b6884977e22be31ec8ed8a371fb19",
+      "prose_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "skills/discuss/SKILL.prospective.md",
+        "revision": null,
+        "reference": "step:stopped marker block"
+      },
+      "contract_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "flow/discuss/graph.json",
+        "revision": null,
+        "reference": "steps[id=stopped] and outgoing edges"
+      }
+    },
+    {
+      "prose_sha256": "96a61f8796825d60e5789ce734ef946989e953e8735b66650567fc916698c6e6",
+      "contract_sha256": "cb201d89d5fb717577df20e7161304fa8427a47d77297bca8cc066d6d5f3d76e",
+      "inputs_sha256": "79ba4f7c77075a34bc623b6036908a728f89fead6ec76d30c33fa9553a683d14",
+      "prose_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "flow/discuss/nodes/stopped.md",
+        "revision": null,
+        "reference": "node stopped fragment"
+      },
+      "contract_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "flow/discuss/flow.json",
+        "revision": null,
+        "reference": "nodes[id=stopped] and outgoing edges"
+      }
+    }
+  ],
+  "events": [
+    {
+      "id": "evt:stopped-candidate",
+      "subject": {
+        "binding": "revision",
+        "id": "atom:c82defc36ce21ccf54e28caf15107745",
+        "prose_sha256": null,
+        "contract_sha256": null
+      },
+      "kind": "proposal",
+      "occurred_at": "2026-12-03T16:39:19Z",
+      "time_uncertainty": null,
+      "recorded_at": "2026-12-03T17:28:24Z",
+      "recorder": "agent",
+      "predecessors": [],
+      "claim": {
+        "authorship": {
+          "actor": "agent",
+          "role": "wording",
+          "statement": "The design author (agent) adapted science's double-blind procedure into this step's candidate wording and edge evidence; science's text supplies the procedure.",
+          "basis": "observed",
+          "reason": null,
+          "supplier": "science skills/discuss at 4410245 (procedure)",
+          "original_author": null
+        },
+        "adoption": {
+          "status": "authorized-scope",
+          "actor": "user",
+          "target": {
+            "binding": "scope",
+            "reference": "flows:records:docs/specs/2026-12-03-draft-first-discussion-design.md",
+            "revision": "39c95de75909eb521806e61ebcdc594852e2c12b",
+            "scope": "flows-50fc11 prospective discussion candidate: design approved for planning, plan approved for implementation; no activation"
+          },
+          "evidence": [
+            "src:design-approval",
+            "src:plan-approval"
+          ],
+          "covers_clauses": false
+        },
+        "evidence_quality": [
+          {
+            "source": "src:discussion-design",
+            "quality": "originating-request/proposal"
+          },
+          {
+            "source": "src:design-approval",
+            "quality": "later-restatement"
+          }
+        ]
+      },
+      "evidence": [
+        "src:discussion-design",
+        "src:science-discuss",
+        "src:science-structure"
+      ],
+      "searches": []
+    }
+  ],
+  "incidents": [],
+  "assessments": [
+    {
+      "schema": 1,
+      "id": "asmt:stopped-effectiveness-slot",
+      "kind": "effectiveness",
+      "subject": {
+        "binding": "revision",
+        "id": "atom:c82defc36ce21ccf54e28caf15107745",
+        "prose_sha256": null,
+        "contract_sha256": null
+      },
+      "question": "Can an agent follow this candidate wording, and does it produce the evidence its edges require?",
+      "assessor": {
+        "label": "none",
+        "session": null
+      },
+      "recorded_at": "2026-12-03T17:28:24Z",
+      "evidence": [
+        "src:candidate-prompt"
+      ],
+      "context": {
+        "name": "unassessed",
+        "model": {
+          "value": null,
+          "reason": "No agent has followed this candidate."
+        },
+        "harness": {
+          "name": null,
+          "version": null,
+          "reason": "No session has run this candidate."
+        },
+        "instructions": [],
+        "environment": {}
+      },
+      "instruction_dependencies": {
+        "items": [],
+        "rationale": "The step depends on science skills/discuss/SKILL.md and discussion-structure.md at 4410245. The schema carries structured instruction dependencies only on assessments, so the step records them as sources until a step-level slot exists."
+      },
+      "result": {
+        "mode": "observation",
+        "procedure": "None yet. The fixture replay checks agreement between authored events and the graph, not followability.",
+        "cases": [],
+        "comparator": null,
+        "outcome": "unknown (no followability or effectiveness evidence)",
+        "limitations": [
+          "Fixture success establishes only agreement between authored events and the candidate graph."
+        ]
+      },
+      "limitations": [
+        "Fixture success establishes only agreement between authored events and the candidate graph."
+      ],
+      "supersedes": []
+    }
+  ],
+  "sources": [
+    {
+      "id": "src:science-discuss",
+      "locator": {
+        "kind": "git",
+        "owner": "science",
+        "path": "skills/discuss/SKILL.md",
+        "revision": "441024510c0e3ce5e7dc83d0e1d858cce6829f85",
+        "reference": "discuss skill: boundaries, modes, Double-blind, Focus line, attribution, closing"
+      },
+      "source_time": null,
+      "inspected_at": "2026-12-03T17:28:24Z",
+      "access": "available",
+      "representation": "raw",
+      "sha256": "96ec752ba1614f7285e69defd423ce81fb1ca74a05532089077df640b5435368",
+      "preservation": null,
+      "raw_sha256": null,
+      "transformation": null
+    },
+    {
+      "id": "src:science-structure",
+      "locator": {
+        "kind": "git",
+        "owner": "science",
+        "path": "skills/discuss/discussion-structure.md",
+        "revision": "441024510c0e3ce5e7dc83d0e1d858cce6829f85",
+        "reference": "Double-blind sections and failure checks"
+      },
+      "source_time": null,
+      "inspected_at": "2026-12-03T17:28:24Z",
+      "access": "available",
+      "representation": "raw",
+      "sha256": "26c3fe53ab5b98b90351bde211adb05df3dd53464dd3e5ed679c88ecad9dd9c2",
+      "preservation": null,
+      "raw_sha256": null,
+      "transformation": null
+    },
+    {
+      "id": "src:discussion-design",
+      "locator": {
+        "kind": "git",
+        "owner": "flows:records",
+        "path": "docs/specs/2026-12-03-draft-first-discussion-design.md",
+        "revision": "39c95de75909eb521806e61ebcdc594852e2c12b",
+        "reference": "flows-50fc11 draft-first discussion design"
+      },
+      "source_time": "2026-12-03T16:39:19Z",
+      "inspected_at": "2026-12-03T17:28:24Z",
+      "access": "available",
+      "representation": "portable-derivative",
+      "sha256": "2933b1cf5530a92e63de790bfc1c99ce404cf12d056394ce54a147fcf29b962b",
+      "preservation": {
+        "kind": "git",
+        "owner": "flows:records",
+        "path": "docs/specs/2026-12-03-draft-first-discussion-design.md",
+        "revision": "39c95de75909eb521806e61ebcdc594852e2c12b",
+        "reference": "Stored in detached private records repository"
+      },
+      "raw_sha256": "2933b1cf5530a92e63de790bfc1c99ce404cf12d056394ce54a147fcf29b962b",
+      "transformation": "paraphrase of private records design spec"
+    },
+    {
+      "id": "src:design-approval",
+      "locator": {
+        "kind": "git",
+        "owner": "flows:records",
+        "path": "tasks/flows-50fc11.md",
+        "revision": null,
+        "reference": "decision 3c80ae83-20a0-4978-b0ce-ca39cc55fae1 accepted: 'Keith: approved for planning.' on design revision 39c95de"
+      },
+      "source_time": "2026-12-03T16:46:54Z",
+      "inspected_at": "2026-12-03T17:28:24Z",
+      "access": "available",
+      "representation": "portable-derivative",
+      "sha256": null,
+      "preservation": null,
+      "raw_sha256": null,
+      "transformation": "summary of a recorded task decision"
+    },
+    {
+      "id": "src:plan-approval",
+      "locator": {
+        "kind": "git",
+        "owner": "flows:records",
+        "path": "tasks/flows-0b6650.md",
+        "revision": null,
+        "reference": "decision 8e0000c4-1cda-4a48-898d-b435c5fe477f accepted on plan revision 6285d3a7cc4a38a8e2d454c8a49c77d98e2d720a"
+      },
+      "source_time": "2026-12-03T17:10:38Z",
+      "inspected_at": "2026-12-03T17:28:24Z",
+      "access": "available",
+      "representation": "portable-derivative",
+      "sha256": null,
+      "preservation": null,
+      "raw_sha256": null,
+      "transformation": "summary of a recorded task decision"
+    },
+    {
+      "id": "src:candidate-prompt",
+      "locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "skills/discuss/SKILL.prospective.md",
+        "revision": "000eb6479885edc8005396d8dddf956b2081f9ed",
+        "reference": "prospective discussion prompt; source of this candidate's wording"
+      },
+      "source_time": "2026-12-03T17:28:24Z",
+      "inspected_at": "2026-12-03T17:28:24Z",
+      "access": "available",
+      "representation": "raw",
+      "sha256": null,
+      "preservation": null,
+      "raw_sha256": null,
+      "transformation": null
+    }
+  ],
+  "searches": []
+}

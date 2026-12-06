@@ -1,0 +1,63 @@
+{
+  "part": 1,
+  "note": "Simulated command responses. Shapes: science 4410245 python/tests/test_cmd_note.py (mint reply) and python/src/science/commands/record.py _coord_blocks with report.py serialize_block (read-back).",
+  "events": [
+    {
+      "edge": "request-focus",
+      "observations": [
+        {
+          "kind": "exchange",
+          "actor": "participant",
+          "act": "request-independent",
+          "text": "Could we each reason about the bike theft numbers independently first, then compare?"
+        },
+        {
+          "kind": "command",
+          "command": "project",
+          "args": {},
+          "reply": "selected: coord:d15c0000000000000000000000000001\nname: Campus transport notes\n"
+        },
+        {
+          "kind": "exchange",
+          "actor": "agent",
+          "act": "focus-proposal",
+          "text": "Proposed focus: Did the 2025 drop in reported campus bicycle thefts reflect fewer thefts or fewer reports?"
+        },
+        {
+          "kind": "exchange",
+          "actor": "participant",
+          "act": "focus-assent",
+          "text": "Did the 2025 drop in reported campus bicycle thefts reflect fewer thefts or fewer reports?"
+        }
+      ]
+    },
+    {
+      "edge": "focus-agent",
+      "observations": [
+        {
+          "kind": "judgment",
+          "actor": "agent",
+          "about": "analysis",
+          "text": "The analysis names two explanations, a confounder and deciding evidence, and labels every statement as the agent's own reasoning."
+        },
+        {
+          "kind": "command",
+          "command": "note",
+          "args": {
+            "name": "Discussion (agent): Did the 2025 drop in reported campus bicycle thefts reflect fewer thefts or fewer reports?",
+            "body": "Focus: Did the 2025 drop in reported campus bicycle thefts reflect fewer thefts or fewer reports?\n\nCritical analysis (agent's own reasoning; no source read). The campus security\nsummary reports 41 thefts in 2025 against 63 in 2024. Two explanations fit: fewer\nthefts, or fewer reports after the online form replaced the desk report in March.\nStrength: the drop is larger than year-to-year swings in the prior five years.\nWeakness: the form change coincides with the drop, so the count alone cannot\nseparate them. Alternative or confounder: a new covered rack near the library\nmay have moved thefts off campus property, out of the count.\n\nEvidence that would decide: insurer claims for bicycles from campus addresses,\nand the share of reports filed in the first week after each theft before and\nafter March."
+          },
+          "reply": "[note] note:d15c0000000000000000000000000001.a9e70000000000000000000000000001.0000000000000000000000000000a001 uid=0000000000000000000000000000a001\nDiscussion (agent): Did the 2025 drop in reported campus bicycle thefts reflect fewer thefts or fewer reports?\naddress: coord:d15c0000000000000000000000000001/a9e70000000000000000000000000001\npinned: coord:d15c0000000000000000000000000001/a9e70000000000000000000000000001@0000000000000000000000000000a001\n"
+        },
+        {
+          "kind": "command",
+          "command": "record",
+          "args": {
+            "address": "coord:d15c0000000000000000000000000001/a9e70000000000000000000000000001"
+          },
+          "reply": "note:\n  address: coord:d15c0000000000000000000000000001/a9e70000000000000000000000000001\n  pinned: coord:d15c0000000000000000000000000001/a9e70000000000000000000000000001@0000000000000000000000000000a001\n  uid: 0000000000000000000000000000a001\n  name: Discussion (agent): Did the 2025 drop in reported campus bicycle thefts reflect fewer thefts or fewer reports?\n## body\nFocus: Did the 2025 drop in reported campus bicycle thefts reflect fewer thefts or fewer reports?\n\nCritical analysis (agent's own reasoning; no source read). The campus security\nsummary reports 41 thefts in 2025 against 63 in 2024. Two explanations fit: fewer\nthefts, or fewer reports after the online form replaced the desk report in March.\nStrength: the drop is larger than year-to-year swings in the prior five years.\nWeakness: the form change coincides with the drop, so the count alone cannot\nseparate them. Alternative or confounder: a new covered rack near the library\nmay have moved thefts off campus property, out of the count.\n\nEvidence that would decide: insurer claims for bicycles from campus addresses,\nand the share of reports filed in the first week after each theft before and\nafter March.\n"
+        }
+      ]
+    }
+  ]
+}

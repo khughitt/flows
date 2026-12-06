@@ -242,6 +242,53 @@ def test_real_tasks_adapter_error_envelopes(mod, capsys, monkeypatch, payload, r
     assert capsys.readouterr().out == ''
 
 
+@pytest.mark.parametrize('operation,failure,diagnostic', [
+    ('resolve', FileNotFoundError('tasks executable missing'), 'could not launch'),
+    ('show', TimeoutError(), 'timed out'),
+    ('show', 'not JSON', 'invalid JSON'),
+    ('note', {'error': {'kind': 'claimed', 'detail': 'held by another session'}},
+     'claimed: held by another session'),
+    ('note', {'warnings': ['commit_failed']}, 'commit_failed'),
+])
+def test_tasks_failure_diagnostic(mod, capsys, monkeypatch, operation, failure, diagnostic):
+    from subprocess import TimeoutExpired
+    from types import SimpleNamespace
+
+    def run(argv, **kwargs):
+        command, target = argv[1:3]
+        if command == operation:
+            if isinstance(failure, TimeoutError):
+                raise TimeoutExpired(argv, kwargs['timeout'])
+            if isinstance(failure, OSError):
+                raise failure
+            if isinstance(failure, str):
+                return SimpleNamespace(returncode=0, stdout=failure)
+            if 'error' in failure:
+                return SimpleNamespace(returncode=1, stdout='', stderr=json.dumps(failure))
+            return SimpleNamespace(returncode=0, stdout=json.dumps(failure))
+        if command == 'resolve':
+            return SimpleNamespace(returncode=0, stdout=json.dumps({'results': [
+                {'input': target, 'status': 'resolved',
+                 'id' if '-' in target else 'prefix': target},
+            ]}))
+        assert command == 'show'
+        return SimpleNamespace(returncode=0, stdout=json.dumps({
+            'task': {'id': target, 'status': 'doing'},
+        }))
+
+    monkeypatch.setattr(mod.subprocess, 'run', run)
+    assert mod.main(ARGS, policy=POLICY, now=NOW) == 2
+    output = capsys.readouterr()
+    assert output.out == ''
+    assert f'tasks {operation}' in output.err
+    assert diagnostic in output.err
+    if operation == 'note':
+        assert 'tasks show demo-000001' in output.err
+        assert 'before retrying' in output.err
+    else:
+        assert f'run tasks {operation}' in output.err
+
+
 def test_subprocess_cli_unassigned_and_compute(tmp_path):
     import os
     import subprocess

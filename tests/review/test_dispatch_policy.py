@@ -67,3 +67,40 @@ def test_flow_protection_holds_moved_member_after_close_by(arm, capsys):
     assert json.loads(capsys.readouterr().out)["protected"] is True
     assert mod.main(["protect", current], tasks=Records(tasks), today=date(2027, 2, 7)) == 0
     assert json.loads(capsys.readouterr().out)["protected"] is False
+
+
+class Flow:
+    """flow-state's answer for an ungated task."""
+
+    def judge(self, task_id):
+        return FlowWork("outside", False)
+
+
+@pytest.mark.parametrize("arm", ["on", "off"])
+def test_ordinary_lookup_keeps_a_moved_members_arm_through_read_on(arm, tmp_path, capsys):
+    mod = tool("trial-arm")
+    global FlowWork
+    FlowWork = mod.FlowWork
+    current = "flows-000002"
+    root = next(f"obs-{n:06x}" for n in range(1, 10)
+                if mod.arm_of("flow-trial-1", f"obs-{n:06x}") == arm)
+    original = "obs-000010"
+    tasks = {
+        root: {"id": root, "status": "doing", "process": "direct",
+               "notes": [{"text": f"trial: flow-trial-1 — enrolled — flow {arm}", "at": "2026-10-10T00:00:00Z"}]},
+        original: {"id": original, "status": "moved", "moved_to": current},
+        current: {"id": current, "status": "todo", "moved_from": original,
+                  "notes": [{"text": f"arm: flow-trial-1 — unit {root} — flow {arm}", "at": "2026-10-10T00:00:01Z"}]},
+    }
+    other = "off" if arm == "on" else "on"
+    default = tmp_path / "default-arm.toml"
+    default.write_text(f'default = "{other}"\nscope = "code"\n')
+
+    def lookup(today):
+        assert mod.main([current], tasks=Records(tasks), flow=Flow(), default_file=default, today=today) == 0
+        return capsys.readouterr().out.strip()
+
+    assert lookup(date(2026, 12, 31)) == f"flow-trial-1: flow {arm} (unit {root})"
+    assert lookup(date(2027, 1, 15)) == f"flow-trial-1: flow {arm} (unit {root})"
+    assert lookup(date(2027, 2, 6)) == f"flow-trial-1: flow {arm} (unit {root})"
+    assert lookup(date(2027, 2, 7)) == f"not enrolled: no trial for flows — flow {other} (default; scope: code)"

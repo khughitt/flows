@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
 """Randomized trial arms (docs/trials.md).
 
-trial-arm <task-id>             the arm to follow after `tasks start`; writes the trial's notes once
+trial-arm <task-id>             the routing to follow after `tasks start`; writes the trial's notes once
 trial-arm protect <task-id>     read-only protection through trial readout
 trial-arm status <trial-id>     enrolled units with treatment and compliance so far
 trial-arm census <trial-id>     the JSON census trial-verdict reads
 
+A trial member, through its trial's read_on, follows its arm. Any other task continues
+under flow when it, or the planned parent it is a step of, has passed scoped (flow-state);
+otherwise it follows the default arm in evals/default-arm.toml.
+
 Trials are evals/trials/*.md. Exits 0 with an answer, 1 when the task is missing,
 2 when trial files overlap on a project, a recorded note contradicts the function, the
-tasks CLI fails, or a listed project does not resolve through the registry.
+tasks CLI or flow-state fails, the default arm file is missing or invalid, or a listed
+project does not resolve through the registry.
 
 Task ids pass through `tasks resolve`, so a renamed project keeps its units and arms
 (evals/trial-identity.md).
@@ -23,12 +28,16 @@ import os
 import re
 import subprocess
 import sys
+import shutil
+import textwrap
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
 TRIALS = Path(__file__).resolve().parent.parent / "evals" / "trials"
+DEFAULT_ARM = TRIALS.parent / "default-arm.toml"
+FLOW_STATE = Path(__file__).resolve().with_name("flow-state")
 FLOW_STATES = ("scoped", "designed", "planned", "implementing", "verified", "closed")
 TREATED = ("designed", "planned", "implementing", "verified", "closed")
 STATUSES = ("idea", "todo", "doing", "blocked", "shelved", "done", "dropped")
@@ -61,7 +70,12 @@ class Trial:
     read_on: dt.date
 
     def active_on(self, day):
+        """Lookups write the trial's notes on these days."""
         return self.enroll[0] <= day <= self.close_by
+
+    def governs_on(self, day):
+        """Members follow their arm on these days, through readout."""
+        return self.enroll[0] <= day <= self.read_on
 
 
 @dataclass(frozen=True)
@@ -145,16 +159,17 @@ def load_trials(directory=TRIALS):
 
 
 def trial_for(trials, live_prefix, day, live_of):
-    """The trial active on `day` that lists the project whose live prefix is `live_prefix`."""
-    found = [trial for trial in trials if live_prefix is not None and trial.active_on(day)
+    """The trial governing `day` that lists the project whose live prefix is `live_prefix`."""
+    found = [trial for trial in trials if live_prefix is not None and trial.governs_on(day)
              and any(live_of.get(prefix) == live_prefix for prefix in trial.projects)]
     return found[0] if found else None
 
 
 def overlapping_pairs(trials):
-    """Pairs of trials whose windows overlap (trial overlap contract); only these have projects to compare."""
+    """Pairs of trials whose governing windows (enroll start through read_on) overlap (trial overlap
+    contract); only these have projects to compare."""
     return [(a, b) for i, a in enumerate(trials) for b in trials[i + 1:]
-            if a.enroll[0] <= b.close_by and b.enroll[0] <= a.close_by]
+            if a.enroll[0] <= b.read_on and b.enroll[0] <= a.read_on]
 
 
 def pair_prefixes(pairs):
@@ -355,11 +370,19 @@ def trial_records(records, names):
 
 
 class Tree:
-    """One trial's view of task records: parents within a project, units, members."""
+    """One trial's view of task records: parents within a project, units, members. A unit recorded
+    in another project (a root or member moved here from it) is read through `foreign`, which returns
+    that unit root's record."""
 
-    def __init__(self, records, trial_id):
+    def __init__(self, records, trial_id, foreign=None):
         self.records = records
         self.trial_id = trial_id
+        self.foreign = foreign
+
+    def foreign_root(self, unit):
+        if self.foreign is None:
+            raise MissingTask(unit)
+        return self.foreign(unit)
 
     def task(self, task_id):
         if task_id not in self.records:
@@ -394,12 +417,31 @@ class Tree:
         return sorted(task_id for task_id in self.records if self.unit_of(task_id) == root)
 
 
+def authenticated(trial, unit, root, arms):
+    """The decision the unit's root recorded, checked against the arm each member recorded for the
+    unit; a unit outside the registration, or a decision that disagrees, refuses the run."""
+    if _prefix(unit) not in trial.projects:
+        raise TrialError(f"trial unit {unit} is outside the registration")
+    decision = decision_of(root, trial.id)
+    if (decision is None or any(arm != decision.arm for arm in arms)
+            or (decision.enrolled and decision.arm != arm_of(trial.id, unit))):
+        raise TrialError(f"trial unit {unit} decision does not authenticate the recorded member")
+    return decision
+
+
 def decide(trial, tree, root):
     """The unit's frozen decision when its root records one; otherwise a fresh one from
-    the tree, or None while no member has started."""
+    the tree, or None while no member has started. A unit recorded in another project
+    keeps its root's authenticated decision; a unit outside the trial's projects is not
+    enrolled and is never decided."""
+    if root not in tree.records:
+        arms = [m[1] for task in tree.records.values() if (m := member_of(task, trial.id)) and m[0] == root]
+        return authenticated(trial, root, tree.foreign_root(root), arms)
     recorded = decision_of(tree.task(root), trial.id)
     if recorded is not None:
         return recorded
+    if _prefix(root) not in trial.projects:
+        return Decision(False, None, f"no trial for {_prefix(root)}", True)
     starts = [at for task_id in tree.members(root) if (at := first_start(tree.records[task_id]))]
     if not starts:
         return None
@@ -426,11 +468,13 @@ def move_text(trial, unit, arm):
 def check(trial, tree):
     """Refuse records whose trial notes contradict the arm function or their unit's decision."""
     for task_id, task in tree.records.items():
-        decision = decision_of(task, trial.id)
-        if decision is not None and decision.enrolled and decision.arm != arm_of(trial.id, task_id):
-            raise TrialError(f"{task_id}: decision flow {decision.arm} contradicts the arm function "
-                             f"(flow {arm_of(trial.id, task_id)})")
         member = member_of(task, trial.id)
+        # A unit root moved from another project carries its decision under its old id.
+        owner = member[0] if member else task_id
+        decision = decision_of(task, trial.id)
+        if decision is not None and decision.enrolled and decision.arm != arm_of(trial.id, owner):
+            raise TrialError(f"{task_id}: decision flow {decision.arm} contradicts the arm function "
+                             f"(flow {arm_of(trial.id, owner)})")
         if member is None:
             continue
         unit, arm = member
@@ -445,10 +489,13 @@ def check(trial, tree):
 class Lookup:
     line: str
     writes: list
+    reason: str | None = None  # why the trial does not govern the task; None when it does
 
 
-def _answer(trial, unit, d):
-    return f"{trial.id}: flow {d.arm} (unit {unit})" if d.enrolled else f"not enrolled: {d.reason}"
+def _answer(trial, unit, d, writes):
+    if d.enrolled:
+        return Lookup(f"{trial.id}: flow {d.arm} (unit {unit})", writes)
+    return Lookup(f"not enrolled: {d.reason}", writes, d.reason)
 
 
 def _freeze(trial, tree, unit, d, task_id, writes):
@@ -461,7 +508,7 @@ def _freeze(trial, tree, unit, d, task_id, writes):
         writes.append((unit, member_text(trial, unit, d)))
 
 
-def lookup(trial, tree, task_id):
+def lookup(trial, tree, task_id, *, execution_trial=None):
     """What the session follows after `tasks start`, and the notes to write (unit and assignment rules).
 
     The analysis unit (frozen by the task's `arm:` note, else resolved from the tree)
@@ -475,23 +522,30 @@ def lookup(trial, tree, task_id):
     unit = member[0] if member else tree.resolved_unit(task_id)
     d = decide(trial, tree, unit)
     if d is None:
-        return Lookup("not enrolled: not started", [])
-    _freeze(trial, tree, unit, d, task_id, writes)
-    if member is None:
-        writes.append((task_id, member_text(trial, unit, d)))
+        return Lookup("not enrolled: not started", [], "not started")
+    # Trial notes go only to work in the trial: a unit outside its projects records nothing.
+    if _prefix(unit) in trial.projects:
+        _freeze(trial, tree, unit, d, task_id, writes)
+        if member is None:
+            writes.append((task_id, member_text(trial, unit, d)))
     root = tree.computed_root(task_id)
     root_unit = tree.unit_of(root)
     if root_unit == unit:
-        return Lookup(_answer(trial, unit, d), writes)
-    rd = decide(trial, tree, root_unit)
-    if rd is not None:
+        return _answer(trial, unit, d, writes)
+    if execution_trial is not None:
+        other, other_tree, other_root = execution_trial
+        check(other, other_tree)
+        rd = decide(other, other_tree, other_tree.unit_of(other_root))
+    else:
+        rd = decide(trial, tree, root_unit)
+    if execution_trial is None and rd is not None and _prefix(root_unit) in trial.projects:
         _freeze(trial, tree, root_unit, rd, task_id, writes)
     if rd is not None and rd.enrolled:
         arm = rd.arm
     elif d.enrolled:
         arm = "on" if gated(tree.task(root)) else "off"
     else:
-        return Lookup(_answer(trial, unit, d), writes)
+        return _answer(trial, unit, d, writes)
     if (root, arm) not in moves_of(task, trial.id):
         writes.append((task_id, move_text(trial, root, arm)))
     return Lookup(f"{trial.id}: flow {arm} (moved from unit {unit} to unit {root})", writes)
@@ -514,6 +568,14 @@ def local_prefix(cwd=None):
         raise TrialError(f"cannot read {config.name}: {error}") from None
 
 
+def _not_found(stream):
+    """Whether tasks answered (on stderr) that the task does not exist, as opposed to failing to look."""
+    try:
+        return json.loads(stream)["error"]["kind"] == "task_not_found"
+    except (json.JSONDecodeError, KeyError, TypeError):
+        return False
+
+
 class Tasks:
     """The tasks CLI. A project read from inside its own checkout (a task worktree
     included) reads that checkout, whose records may be newer than the main one's."""
@@ -521,12 +583,14 @@ class Tasks:
     def __init__(self, exe=None):
         self.exe = exe or os.environ.get("TRIAL_ARM_TASKS", "tasks")
 
-    def _run(self, *args):
+    def _run(self, *args, task=None):
         try:
             r = subprocess.run([self.exe, *args], text=True, capture_output=True)
         except OSError as error:
             raise TrialError(f"tasks {' '.join(args[:2])} failed: {error}") from None
         if r.returncode != 0:
+            if task is not None and _not_found(r.stderr):
+                raise MissingTask(task)
             raise TrialError(f"tasks {' '.join(args[:2])} failed: {(r.stderr or r.stdout).strip()}")
         return r.stdout
 
@@ -548,7 +612,7 @@ class Tasks:
             raise TrialError(f"tasks list/show output for {prefix} is not the expected JSON: {error!r}") from None
 
     def show(self, task_id):
-        return json.loads(self._run("show", "--json", task_id))["task"]
+        return checked_record(json.loads(self._run("show", "--json", task_id, task=task_id))["task"], task_id)
 
     def note(self, task_id, text):
         self._run("note", "--json", task_id, text)
@@ -559,6 +623,86 @@ class Tasks:
             return {row["input"]: row for row in results}
         except (json.JSONDecodeError, KeyError, TypeError, AttributeError) as error:
             raise TrialError(f"tasks resolve output is not the expected JSON: {error!r}") from None
+
+
+@dataclass(frozen=True)
+class DefaultArm:
+    arm: str
+    scope: str
+
+
+def load_default(path=DEFAULT_ARM):
+    """The arm for tasks no trial governs and no ongoing flow work holds (docs/trials.md#routing)."""
+    try:
+        data = tomllib.loads(path.read_text())
+    except FileNotFoundError:
+        raise TrialError(f"{path.name} is missing") from None
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        raise TrialError(f"cannot read {path.name}: {error}") from None
+    if set(data) != {"default", "scope"}:
+        raise TrialError(f"{path.name} must set exactly default and scope, not {sorted(data)}")
+    if data["default"] not in ("on", "off"):
+        raise TrialError(f"{path.name}: default must be on or off, not {data['default']!r}")
+    if data["scope"] != "code":
+        raise TrialError(f"{path.name}: scope must be code, not {data['scope']!r}")
+    return DefaultArm(data["default"], data["scope"])
+
+
+@dataclass(frozen=True)
+class FlowWork:
+    state: str
+    passed_scoped: bool
+
+
+class FlowState:
+    """The sibling flow-state judge, run as a command so its effective history stays authoritative."""
+
+    def __init__(self, tasks_exe):
+        self.tasks_exe = tasks_exe
+
+    def judge(self, task_id):
+        env = {**os.environ, "FLOW_STATE_TASKS": self.tasks_exe}
+        try:
+            r = subprocess.run([str(FLOW_STATE), task_id, "--json", "--no-git"], text=True, capture_output=True, env=env)
+        except OSError as error:
+            raise TrialError(f"flow-state {task_id} failed: {error}") from None
+        # 3 is an inconsistent record with its full result printed; its state still says where the work is.
+        if r.returncode not in (0, 3):
+            raise TrialError(f"flow-state {task_id} failed: {(r.stderr or r.stdout).strip()}")
+        try:
+            result = json.loads(r.stdout)
+            state, passed = result["state"], result["passed_scoped"]
+        except (json.JSONDecodeError, KeyError, TypeError) as error:
+            raise TrialError(f"flow-state {task_id} output is not the expected JSON: {error!r}") from None
+        if not isinstance(state, str) or not isinstance(passed, bool):
+            raise TrialError(f"flow-state {task_id} output is not the expected JSON: {result!r}")
+        return FlowWork(state, passed)
+
+
+def continuing(task, tasks, flow):
+    """The flow state of ongoing flow work the task belongs to: its own when it has passed scoped,
+    else that of the planned parent it is a declared step of (the tracker's `step` field, as the
+    flow skill files plan steps) when that has; None when neither has."""
+    own = flow.judge(task["id"])
+    if own.passed_scoped:
+        return own.state
+    parent = task.get("parent")
+    if parent and task.get("step") and show_record(tasks, parent).get("process") == "planned":
+        theirs = flow.judge(parent)
+        if theirs.passed_scoped:
+            return theirs.state
+    return None
+
+
+def route(reason, task, tasks, flow, default_file):
+    """The line for a task no trial governs (docs/trials.md#routing). The default arm file is read
+    only here, so a broken file never stops a decision that does not use it."""
+    state = continuing(task, tasks, flow)
+    if state is not None:
+        return f"not enrolled: {reason} — flow on (continuing: {state})"
+    default = load_default(default_file)
+    return f"not enrolled: {reason} — flow {default.arm} (default; scope: {default.scope})"
+
 
 HALT_ASSESSABLE = 15
 HALT_RATE = 0.8
@@ -638,7 +782,7 @@ def compliance(units):
     return summary
 
 
-def status_lines(trial, report):
+def status_lines(trial, report, *, width=100):
     summary = compliance(report["units"])
     lines = [f"{trial.id} as of {report['as_of']}: " + "; ".join(
         f"{arm} {s['enrolled']} enrolled, {s['assessable']} assessable, {s['compliant']} compliant"
@@ -649,7 +793,12 @@ def status_lines(trial, report):
     for arm, s in summary.items():
         if all(x["assessable"] >= HALT_ASSESSABLE for x in summary.values()) and s["rate"] < HALT_RATE:
             lines.append(f"halt: compliance below {HALT_RATE} in {arm} (docs/trials.md#halt)")
-    return lines
+    wrapped = []
+    for line in lines:
+        line = re.sub(r"(\d+) (enrolled|assessable|compliant)", r"\1 \2", line)
+        wrapped.extend(part.replace(" ", " ") for part in textwrap.wrap(
+            line, width=width, subsequent_indent="  ", break_long_words=False, break_on_hyphens=False))
+    return wrapped
 
 
 def _trial_tree(tasks, trial, names):
@@ -659,10 +808,24 @@ def _trial_tree(tasks, trial, names):
     return Tree(records, trial.id)
 
 
-def _protect(task_id, tasks, trial, today):
-    if not trial.enroll[0] <= today <= trial.read_on:
-        return False
-    current = tasks.show(task_id)
+def checked_record(task, asked):
+    """Validate the canonical id before a record enters a trial or ancestry lookup."""
+    if not isinstance(task, dict) or not isinstance(task.get("id"), str) or not task["id"]:
+        raise TrialError(f"tasks show output for {asked} has no task id")
+    return task
+
+
+def show_record(tasks, asked):
+    try:
+        return checked_record(tasks.show(asked), asked)
+    except (json.JSONDecodeError, KeyError, TypeError) as error:
+        raise TrialError(f"tasks show output for {asked} is not the expected JSON: {error!r}") from None
+
+
+def move_history(task_id, tasks):
+    """The task's current record followed by each record it was moved from, each move checked
+    against its tombstone."""
+    current = show_record(tasks, task_id)
     if current["id"] != task_id or current["status"] == "moved":
         raise TrialError("task identity must resolve to a current record")
     history = [current]
@@ -672,7 +835,10 @@ def _protect(task_id, tasks, trial, today):
         canonical = resolve_prefixes(tasks, {prefix})[prefix] + "-" + prior.partition("-")[2]
         if canonical in seen:
             raise TrialError("task predecessor cycle")
-        record = tasks.show(canonical)
+        try:
+            record = show_record(tasks, canonical)
+        except MissingTask:
+            raise TrialError(f"task predecessor {canonical} is missing") from None
         destination = record.get("moved_to", "")
         if record["id"] != canonical or record["status"] != "moved" or not destination:
             raise TrialError("task move history is unavailable")
@@ -681,37 +847,119 @@ def _protect(task_id, tasks, trial, today):
             raise TrialError("task predecessor does not bind the destination")
         seen.add(canonical)
         history.append(record)
-    live_of = resolve_prefixes(tasks, set(trial.projects))
-    names = Names(live_of, trial.projects)
+    return history
+
+
+def unit_root(tasks, names, unit):
+    """The record of a unit's root, wherever it now lives; a missing root is a data error."""
+    try:
+        return show_record(tasks, names.canonical(unit))
+    except MissingTask:
+        raise TrialError(f"trial unit root {unit} is missing") from None
+
+
+def recorded_member(history, tasks, trial, names):
+    """(unit, decision) from the membership a task recorded anywhere in its move history,
+    authenticated by the unit root's decision; None when it recorded none."""
     members = {member for task in history
                if (member := member_of(trial_records({task["id"]: task}, names)[names.trial_id(task["id"])], trial.id))}
     if len(members) > 1:
         raise TrialError("trial membership contradicts task move history")
-    if members:
-        unit, arm = next(iter(members))
-        if _prefix(unit) not in trial.projects:
-            raise TrialError("trial unit is outside the registration")
-        root = tasks.show(names.canonical(unit))
-        decision = decision_of(root, trial.id)
-        if decision is None or decision.arm != arm or (arm and arm != arm_of(trial.id, unit)):
-            raise TrialError("trial unit decision does not authenticate the recorded member")
-        return decision.enrolled
+    if not members:
+        return None
+    unit, arm = next(iter(members))
+    return unit, authenticated(trial, unit, unit_root(tasks, names, unit), [arm])
+
+
+def _protect(task_id, tasks, trial, today):
+    if not trial.enroll[0] <= today <= trial.read_on:
+        return False
+    history = move_history(task_id, tasks)
+    live_of = resolve_prefixes(tasks, set(trial.projects))
+    names = Names(live_of, trial.projects)
+    found = recorded_member(history, tasks, trial, names)
+    if found is not None:
+        return found[1].enrolled
     origin = history[-1]
     prefix = _prefix(origin["id"])
-    if prefix not in names.listed_of:
-        return False
-    if len(history) > 1:
-        raise TrialError("moved trial task has no recorded member")
-    records = trial_records(tasks.records(prefix), names)
-    tree = Tree(records, trial.id)
-    check(trial, tree)
-    decision = decide(trial, tree, tree.unit_of(names.trial_id(task_id)))
-    if decision is None:
+    if prefix in names.listed_of:
+        if len(history) > 1:
+            raise TrialError("moved trial task has no recorded member")
+        records = tasks.records(prefix)
+    else:
+        chain = same_project_chain(history[0], tasks)
+        if membership_trial([trial], chain[-1]) is None:
+            return False
+        records = {record["id"]: record for record in chain}
+    result = lookup_records(trial, records, tasks, names, task_id)
+    if result.reason == "not started":
         raise TrialError("trial unit start or enrollment history is unavailable")
-    return decision.enrolled
+    return result.reason is None
 
 
-def main(argv=None, tasks=None, trials_dir=TRIALS, today=None):
+def routing_tree(trial, records, tasks, names):
+    return Tree(trial_records(records, names), trial.id,
+                foreign=lambda unit: unit_root(tasks, names, unit))
+
+
+def lookup_records(trial, records, tasks, names, task_id):
+    """Resolve a unit without publishing a trial note."""
+    return lookup(trial, routing_tree(trial, records, tasks, names), names.trial_id(task_id))
+
+
+def same_project_chain(task, tasks):
+    """The task and the ancestors its unit can climb to: same-project parents, while each has process.
+    A parent with no record ends the climb, as it does in Tree.parent."""
+    chain, seen = [task], {task["id"]}
+    while (parent := chain[-1].get("parent")) and _prefix(parent) == _prefix(task["id"]):
+        if parent in seen:
+            raise TrialError(f"parent cycle: {' -> '.join([*(r['id'] for r in chain), parent])}")
+        try:
+            record = show_record(tasks, parent)
+        except MissingTask:
+            break
+        if not record.get("process"):
+            break
+        seen.add(parent)
+        chain.append(record)
+    return chain
+
+
+def membership_trial(governing, record):
+    """The registration named in this record's frozen membership."""
+    found = [trial for trial in governing if member_of(record, trial.id)]
+    if len(found) > 1:
+        raise TrialError(f"task {record['id']} carries membership of {[t.id for t in found]}")
+    return found[0] if found else None
+
+
+def routed_lookup(governing, destination, task, tasks, live_of):
+    task_id = task["id"]
+    prefix = _prefix(task_id)
+    if destination and len(governing) == 1:
+        names = Names(live_of, destination.projects)
+        return destination, lookup_records(destination, tasks.records(prefix), tasks, names, task_id)
+
+    chain = same_project_chain(task, tasks)
+    root = chain[-1]
+    physical_trial = membership_trial(governing, root) or destination
+    trial = membership_trial(governing, task) or physical_trial
+    if trial is None:
+        return None, None
+    records = {r["id"]: r for r in chain}
+    names = Names(live_of, trial.projects)
+    source = tasks.records(prefix) if trial == destination else records
+    tree = routing_tree(trial, source, tasks, names)
+    execution_trial = None
+    if physical_trial and physical_trial != trial and root["id"] != task_id:
+        physical_names = Names(live_of, physical_trial.projects)
+        source = tasks.records(prefix) if physical_trial == destination else records
+        physical_tree = routing_tree(physical_trial, source, tasks, physical_names)
+        execution_trial = physical_trial, physical_tree, physical_names.trial_id(root["id"])
+    return trial, lookup(trial, tree, names.trial_id(task_id), execution_trial=execution_trial)
+
+
+def main(argv=None, tasks=None, trials_dir=TRIALS, today=None, default_file=DEFAULT_ARM, flow=None):
     argv = sys.argv[1:] if argv is None else argv
     tasks = tasks or Tasks()
     today = today or dt.datetime.now(dt.timezone.utc).date()
@@ -722,23 +970,31 @@ def main(argv=None, tasks=None, trials_dir=TRIALS, today=None):
             print(json.dumps({"protected": _protect(argv[1], tasks, trial, today)}))
             return 0
         if len(argv) == 1 and not argv[0].startswith("-") and argv[0] not in ("status", "census"):
-            task_id = argv[0].rstrip(".")
+            # tasks resolves a short or aliased id to the canonical one the project is read from.
+            asked = argv[0].rstrip(".")
+            task = show_record(tasks, asked)
+            task_id = task["id"]
             prefix = _prefix(task_id)
-            active = [trial for trial in trials if trial.active_on(today)]
-            pairs = [pair for pair in overlapping_pairs(trials) if any(t in active for t in pair)]
-            live_of = resolve_prefixes(tasks, {p for trial in active for p in trial.projects} | pair_prefixes(pairs),
-                                       optional={prefix})
-            refuse_overlap(pairs, live_of)
-            trial = trial_for(active, live_of.get(prefix), today, live_of)
-            if trial is None:
-                print(f"not enrolled: no trial for {prefix}")
-                return 0
-            names = Names(live_of, trial.projects)
-            tree = Tree(trial_records(tasks.records(live_of[prefix]), names), trial.id)
-            result = lookup(trial, tree, names.trial_id(task_id))
-            for target, text in result.writes:
-                tasks.note(names.canonical(target), text)
-            print(result.line)
+            reason = f"no trial for {prefix}"
+            governing = [trial for trial in trials if trial.governs_on(today)]
+            if governing:
+                pairs = [pair for pair in overlapping_pairs(trials) if any(t in governing for t in pair)]
+                live_of = resolve_prefixes(tasks, {p for t in governing for p in t.projects} | pair_prefixes(pairs),
+                                           optional={prefix})
+                refuse_overlap(pairs, live_of)
+                destination = trial_for(governing, live_of.get(prefix), today, live_of)
+                trial, result = routed_lookup(governing, destination, task, tasks, live_of)
+                if trial is not None:
+                    names = Names(live_of, trial.projects)
+                    # The census is fixed at close_by: after it, lookups read membership and write nothing.
+                    if trial.active_on(today):
+                        for target, text in result.writes:
+                            tasks.note(names.canonical(target), text)
+                    if result.reason is None:
+                        print(result.line)
+                        return 0
+                    reason = result.reason
+            print(route(reason, task, tasks, flow or FlowState(tasks.exe), default_file))
             return 0
         if len(argv) == 2 and argv[0] in ("status", "census"):
             trial = find_trial(trials, argv[1])
@@ -751,7 +1007,7 @@ def main(argv=None, tasks=None, trials_dir=TRIALS, today=None):
                 print(json.dumps(published(census(trial, tree, trial.close_by), names), indent=2))
             else:
                 report = published(census(trial, tree, min(today, trial.close_by)), names)
-                print("\n".join(status_lines(trial, report)))
+                print("\n".join(status_lines(trial, report, width=shutil.get_terminal_size((100, 0)).columns)))
             return 0
         print(__doc__.strip(), file=sys.stderr)
         return 2

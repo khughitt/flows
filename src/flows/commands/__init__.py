@@ -1,3 +1,3 @@
-"""The review subcommands, one module each."""
+"""Flow commands."""
 
-__all__ = ["decide", "dispatch", "record", "refusal", "show"]
+__all__ = ["decide", "dispatch", "record", "refusal", "show", "state"]

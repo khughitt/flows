@@ -38,17 +38,21 @@ this CLI answer proves phone operation.
 
 ## Post and resume
 
-1. Freeze the artifact you will review and retain its repository/revision locator.
-   Pass its whitespace-free file path; for detached records an absolute path can
-   name the private file. Keep those bytes and that host path accessible through
-   take. From the gated task's own checkout:
+1. Freeze the reviewed artifact, link it as the task's spec or plan, and retain
+   its repository and revision. Design follows scoped. Plan follows designed
+   and requires filed step children. Pass the linked file's whitespace-free
+   path. Use an absolute path for detached records and keep the file accessible
+   through take. From the gated task's own checkout:
 
    ```sh
+   <flow-bin>/flow-gate ask <id> <designed|planned> --artifact <path> --dry-run
    <flow-bin>/flow-gate ask <id> <designed|planned> --artifact <path>
    relay inbox show <qid> --json
    ```
 
-   Record qid, artifact blob and the checkout printed by ask. Require pending.
+   The dry run prints the canonical task ID, gate, blob and predicted state.
+   Both invocations preflight the current snapshot, and a policy refusal exits
+   3 before contacting Relay. Record qid, blob and the checkout from the post. Require pending.
    Default expiry is seven days. Detached questions do not require away presence.
 2. Park the task with the question id and exact resume action, then yield for the
    human review. A phone gate needs the inbox reachable on its already-authorized

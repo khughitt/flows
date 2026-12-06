@@ -8,6 +8,7 @@ messages and evaluate workflow outcomes from cohorts and randomized trials.
 """
 authority = [
   "docs/flow-machine.md",
+  "docs/flow-format.md",
   "flow/gate-notes.md",
   "docs/outcomes.md",
   "docs/trials.md",

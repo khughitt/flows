@@ -1,6 +1,7 @@
 """`review show`: each round of a task, and each finding's path to its decision."""
 
 import json
+import shutil
 
 from flows import task_records
 from flows.commands.refusal import Refusal
@@ -18,5 +19,5 @@ def show(task_id: str, kind: str | None, round_no: int | None, as_json: bool) ->
     if as_json:
         print(json.dumps(history, ensure_ascii=False, indent=2))
     else:
-        print(render.render_history(history), end="")
+        print(render.render_history(history, width=shutil.get_terminal_size((100, 0)).columns), end="")
     return 0

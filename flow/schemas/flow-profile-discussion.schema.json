@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "What the discussion profile adds to the core flow manifest: properties and required names merged into the core definition of the same name (docs/flow-format.md)",
+  "$defs": {
+    "flow": {
+      "required": ["source"],
+      "properties": {
+        "source": {
+          "type": "object",
+          "required": ["repository", "commit", "paths"],
+          "additionalProperties": false,
+          "properties": {
+            "repository": {"type": "string", "minLength": 1},
+            "commit": {"type": "string", "pattern": "^[0-9a-f]{40}(?![\\n\\r])$"},
+            "paths": {
+              "type": "array",
+              "minItems": 1,
+              "items": {"type": "string", "minLength": 1}
+            }
+          }
+        }
+      }
+    },
+    "node": {
+      "required": ["atom_id"]
+    },
+    "edge": {
+      "required": ["closes_on", "predicates"],
+      "properties": {
+        "closes_on": {"type": "string", "pattern": "^(exchange|readback):[a-z-]+(?![\\n\\r])$"},
+        "predicates": {"type": "array", "minItems": 1},
+        "cause": {"type": "string", "minLength": 1}
+      }
+    },
+    "record-artifact": {
+      "required": ["mint"],
+      "properties": {
+        "mint": {"type": "string", "minLength": 1}
+      }
+    }
+  }
+}

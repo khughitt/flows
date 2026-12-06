@@ -1,0 +1,4 @@
+# The arm bin/trial-arm prints for a task no trial governs and no ongoing flow work holds
+# (docs/trials.md#routing). A commit to this file is live through ~/.agents/bin/trial-arm.
+default = "on"
+scope = "code"

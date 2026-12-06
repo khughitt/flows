@@ -6,9 +6,10 @@ import json
 import pytest
 
 from flows.review.contracts import validate_stored_decisions
+from flows.review.decisions import decisions_note
 from review_fixtures import (
-    HUMAN, SPEC, attached, decide, decisions, file_ref, notes, pointer_of, proc_lock_waiters, record,
-    session, tree_of, wait_until, write_input,
+    GRANT, HUMAN, SPEC, attached, decide, decisions, delegated, file_ref, findings, notes,
+    pointer_of, proc_lock_waiters, record, session, tree_of, wait_until, write_input,
 )
 
 
@@ -165,3 +166,119 @@ def test_a_commit_pin_named_through_a_symlinked_alias_binds_in_both_commands(scr
                            ("review-spec-1-decisions-1.json", lambda d: d["events"][0]["revision"])):
         bound = revision(json.loads(attached(show, name)))
         assert (bound["repository"], bound["path"]) == ("fixture:records", "fixture/docs/specs/design.md"), name
+
+
+# --- delegated settlements: the rules `decide` checks before publishing -------------------
+
+AUTHOR_FINDING = {"id": "N3", "severity": "minor", "kind": "decision", "title": "Which flag name?",
+                  "body": "Two names fit.", "decision": {"decider": "author", "question": "Which name?",
+                                                          "recommendation": {"text": "--fast", "reason": "Short."}}}
+
+
+def by_delegate(finding="N2", choice="B", **fields):
+    return {"type": "decision", "finding": finding, "choice": choice, "why": "Matches the table.",
+            "delegated": delegated(**fields)}
+
+
+def adoption(revision, **fields):
+    return {"type": "adoption", "revision": revision, "scope": "approved for planning",
+            "delegated": {"decider": "reviewer", "grant": GRANT, "at": "2026-12-06T10:30:00Z", **fields}}
+
+
+def refused(scratch, project, n, document, message, name="new.json"):
+    before = notes(scratch, project)
+    result = decide(scratch, project, "spec", n, document, name)
+    assert result.returncode == 1 and message in result.stderr, result.stderr
+    assert "decisions not recorded" in result.stderr
+    assert notes(scratch, project) == before
+
+
+def published(scratch, project, n, document, counts, name="new.json"):
+    """`decide` publishes the set as given, with its revisions bound, and counts delegated events apart."""
+    result = decide(scratch, project, "spec", n, document, name)
+    assert result.returncode == 0, result.stderr
+    number = int(result.stdout.splitlines()[0].split()[-1])
+    stored = json.loads(attached(scratch.show(project["checkout"], project["task"]),
+                                 f"review-spec-{n}-decisions-{number}.json"))
+    assert [{k: v for k, v in e.items() if k != "revision"} for e in stored["events"]] == [
+        {k: v for k, v in e.items() if k != "revision"} for e in document["events"]]
+    assert notes(scratch, project)[-1] == (f"review decisions: spec round {n} set {number} — {counts}; "
+                                           "by: codex/gpt-6.2-astra@xhigh")
+    return stored
+
+
+def test_a_delegated_decision_that_passes_every_rule_is_published(scratch, project):
+    digest = record(scratch, project)
+    published(scratch, project, 1, decisions(project, "spec", 1, digest, [by_delegate()]), "delegated decision 1")
+
+
+def test_an_agent_adoption_with_a_session_is_published(scratch, project):
+    digest = record(scratch, project)
+    agent = adoption(file_ref(project["spec"], SPEC), decider="agent", session="codex:agent")
+    stored = published(scratch, project, 1, decisions(project, "spec", 1, digest, [agent]), "delegated adoption 1")
+    assert stored["events"][0]["revision"]["repository"] == "fixture:records"
+
+
+def test_an_author_finding_is_settled_by_a_disposition_not_a_delegate(scratch, project):
+    digest = record(scratch, project, findings=[*findings(), AUTHOR_FINDING])
+    document = decisions(project, "spec", 1, digest, [by_delegate("N3", "--fast")])
+    refused(scratch, project, 1, document, "N3 is the author's to decide")
+
+
+def test_a_delegate_cannot_override_the_users_ruling(scratch, project):
+    digest = record(scratch, project)
+    human = {"type": "decision", "finding": "N2", "choice": "B", "human": HUMAN}
+    same_document = decisions(project, "spec", 1, digest, [human, by_delegate(choice="A")])
+    refused(scratch, project, 1, same_document, "N2 already has the user's decision")
+    assert decide(scratch, project, "spec", 1, decisions(project, "spec", 1, digest, [human])).returncode == 0
+    later = decisions(project, "spec", 1, digest, [by_delegate(choice="A")])
+    refused(scratch, project, 1, later, "N2 already has the user's decision", "later.json")
+
+
+def test_a_round_belongs_only_to_an_adoption(scratch, project):
+    digest = record(scratch, project)
+    document = decisions(project, "spec", 1, digest, [by_delegate(round=1)])
+    refused(scratch, project, 1, document, "only an adoption cites a round")
+
+
+def test_a_reviewer_adoption_cites_its_accepting_round(scratch, project):
+    digest = record(scratch, project)
+    document = decisions(project, "spec", 1, digest, [adoption(file_ref(project["spec"], SPEC), message="m")])
+    refused(scratch, project, 1, document, "a reviewer's adoption cites the round")
+
+
+def test_the_cited_round_must_accept_the_adopted_revision(scratch, project):
+    revise = record(scratch, project)
+    revision = file_ref(project["spec"], SPEC)
+    refused(scratch, project, 1, decisions(project, "spec", 1, revise, [adoption(revision, round=1)]),
+            "spec round 1 is a revise round")
+    refused(scratch, project, 1, decisions(project, "spec", 1, revise, [adoption(revision, round=9)]),
+            "spec round 9 is not a recorded review", "missing.json")
+    other = SPEC + b"Another draft.\n"
+    elsewhere = project["spec"].with_name("other.md")
+    elsewhere.write_bytes(other)
+    accept = record(scratch, project, ref=file_ref(elsewhere, other), verdict="accept", findings=[], prior=[],
+                    name="accept.json")
+    refused(scratch, project, 2, decisions(project, "spec", 2, accept, [adoption(revision, round=2)]),
+            "spec round 2 accepted", "elsewhere.json")
+    published(scratch, project, 2, decisions(project, "spec", 2, accept, [adoption(file_ref(elsewhere, other), round=2)]),
+              "delegated adoption 1", "right.json")
+
+
+@pytest.mark.parametrize("settlement", [
+    lambda: {"human": {**HUMAN, "words": "B"}},
+    lambda: {"delegated": delegated(words=" B ")},
+])
+def test_words_that_name_an_option_fix_the_choice(scratch, project, settlement):
+    digest = record(scratch, project)
+    event = {"type": "decision", "finding": "N2", "choice": "A", **settlement()}
+    refused(scratch, project, 1, decisions(project, "spec", 1, digest, [event]), "name option B")
+
+
+def test_the_note_counts_delegated_events_apart():
+    document = {"review": {"kind": "spec", "round": 3}, "events": [
+        {"type": "disposition"}, {"type": "decision", "human": {}}, {"type": "decision", "delegated": {}},
+        {"type": "decision", "delegated": {}}, {"type": "adoption", "delegated": {}}]}
+    assert decisions_note(document, 1, "codex") == (
+        "review decisions: spec round 3 set 1 — disposition 1, decision 1, delegated decision 2, "
+        "delegated adoption 1; by: codex")

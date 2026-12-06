@@ -77,6 +77,78 @@
         "revision": null,
         "reference": "steps[id=implementing] and outgoing edges"
       }
+    },
+    {
+      "prose_sha256": "42c0e5a295dc9d5778102cf6cba412ce95662916338c47434d4900f952879fd3",
+      "contract_sha256": "ef733831d2009ac79d3d1511f405b5bde99fca6e5934cd8a0bdaef231dc1e096",
+      "prose_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "skills/flow/SKILL.prospective.md",
+        "revision": null,
+        "reference": "step:implementing marker block"
+      },
+      "contract_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "flow/graph.json",
+        "revision": null,
+        "reference": "steps[id=implementing] and outgoing edges"
+      }
+    },
+    {
+      "prose_sha256": "46389bcdca48c5ada6855150a993bacc3e7fed61abbd37afec4f265dac9e34cc",
+      "contract_sha256": "ef733831d2009ac79d3d1511f405b5bde99fca6e5934cd8a0bdaef231dc1e096",
+      "prose_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "skills/flow/SKILL.prospective.md",
+        "revision": null,
+        "reference": "step:implementing marker block"
+      },
+      "contract_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "flow/graph.json",
+        "revision": null,
+        "reference": "steps[id=implementing] and outgoing edges"
+      }
+    },
+    {
+      "prose_sha256": "380b6d60b98e4c4f77832e2447537335faf37db9ef4f7d2144e8b38a6797ca90",
+      "contract_sha256": "ef733831d2009ac79d3d1511f405b5bde99fca6e5934cd8a0bdaef231dc1e096",
+      "prose_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "skills/flow/SKILL.prospective.md",
+        "revision": null,
+        "reference": "step:implementing marker block"
+      },
+      "contract_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "flow/graph.json",
+        "revision": null,
+        "reference": "steps[id=implementing] and outgoing edges"
+      }
+    },
+    {
+      "prose_sha256": "380b6d60b98e4c4f77832e2447537335faf37db9ef4f7d2144e8b38a6797ca90",
+      "contract_sha256": "1848d81eb687a381e4cb87d1f215c8a60b2e32c306a0d1978d0604380438e376",
+      "prose_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "skills/flow/SKILL.md",
+        "revision": null,
+        "reference": "step:implementing marker block"
+      },
+      "contract_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "flow/graph.json",
+        "revision": null,
+        "reference": "steps[id=implementing] and outgoing edges"
+      }
     }
   ],
   "events": [

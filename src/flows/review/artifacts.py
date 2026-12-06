@@ -9,7 +9,7 @@ import subprocess
 
 from flows import flow_state
 
-__all__ = ["BindingError", "StaleTree", "bind_live_file", "bind_revision"]
+__all__ = ["BindingError", "StaleTree", "bind_live_file", "bind_revision", "blob_at"]
 
 
 class BindingError(ValueError):
@@ -46,10 +46,16 @@ def _project(path, checkout):
     return project
 
 
-def _records(task_id, checkout):
-    prefix = task_id.rsplit("-", 1)[0]
+def _resolve(prefix, checkout):
     result, = _tasks(checkout, "resolve", prefix)["results"]
-    if result["status"] != "resolved" or not result.get("records"):
+    if result["status"] != "resolved":
+        raise BindingError(f"cannot resolve project {prefix}")
+    return result
+
+
+def _records(task_id, checkout):
+    result = _resolve(task_id.rsplit("-", 1)[0], checkout)
+    if not result.get("records"):
         raise BindingError(f"cannot resolve the records directory for {task_id}")
     return Path(result["records"])
 
@@ -161,3 +167,22 @@ def bind_revision(task_id: str, kind: str, ref: dict, checkout: Path) -> dict:
     if digest != ref["sha256"]:
         raise BindingError(f"{bound['repository']} {bound['path']} has SHA-256 {digest}, expected {ref['sha256']}")
     return {**bound, "sha256": digest}
+
+
+def blob_at(repository: str, commit: str, path: str, checkout: Path) -> str:
+    """The Git blob of a repository-relative `path` at `commit`, in the repository a bound
+    revision names (`<prefix>:records` or `<prefix>:code`, resolved through tasks)."""
+    prefix, _, kind = repository.partition(":")
+    project = _resolve(prefix, checkout)
+    directory = project.get("records") if kind == "records" else project.get("root")
+    if not directory:
+        raise BindingError(f"cannot resolve {repository}")
+    root = _git_root(Path(directory))
+    try:
+        if _git_text(root, "cat-file", "-t", f"{commit}^{{commit}}") != "commit":
+            raise BindingError(f"{commit} is not a commit")
+        if _git_text(root, "cat-file", "-t", f"{commit}:{path}") != "blob":
+            raise BindingError(f"{commit}:{path} is not a file")
+        return _git_text(root, "rev-parse", "--verify", f"{commit}:{path}")
+    except BindingError as error:
+        raise BindingError(f"{repository} at {root}, {commit}:{path}: {error}") from error

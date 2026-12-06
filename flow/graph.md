@@ -17,6 +17,7 @@ flowchart LR
   scoped -->|model, artifact| implementing
   planned -.->|none, children| implementing
   implementing -->|reviewer, document:review-record| verified
+  implementing -->|planned-step deferred-review: model, artifact| verified
   verified -->|model, artifact| closed
   %% back edges
   implementing -.->|back, invalidated| scoped

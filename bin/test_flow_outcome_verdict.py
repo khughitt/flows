@@ -350,9 +350,20 @@ def test_conditions_cover_strata_joint_mix_outcomes_coverage_cost_and_limitation
     assert "flow false, no link: 10" in text
     assert "excluded authorship, no arm: incomplete 1" in text
     assert "excluded authorship, flow true: mixed 1" in text
-    assert "flow true: median 100, total 900, missing 1" in text
+    assert "flow true: median 100, total 900 (partial), missing 1" in text
     assert "no exposure: needs obs-db1316" in text
     assert "pre-start" in text and "uncommitted" in text
+
+
+def test_cost_distinguishes_missing_and_measured_zero():
+    units = arm(S1, "a", True, 0, 10) + arm(S1, "b", False, 0, 10)
+    for unit in units:
+        unit["output_tokens"] = None
+    units[-1]["output_tokens"] = 0
+    report = make_report(units)
+    text = "\n".join(fv.conditions(fv.verdict(report), report))
+    assert "flow true: median -, total -, missing 10" in text
+    assert "flow false: median 0, total 0 (partial), missing 9" in text
 
 
 def test_conditions_leave_out_strata_that_did_not_enter():

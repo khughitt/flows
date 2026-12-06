@@ -1,0 +1,556 @@
+{
+  "schema": 3,
+  "flow": "discuss",
+  "profile": "discussion",
+  "title": "Draft-first discussion (prospective)",
+  "description": "Prospective, inactive. The draft-first (independent) mode of a science discussion as a flow with explicit evidence on every transition.",
+  "source": {
+    "repository": "science",
+    "commit": "441024510c0e3ce5e7dc83d0e1d858cce6829f85",
+    "paths": ["skills/discuss/SKILL.md", "skills/discuss/discussion-structure.md"]
+  },
+  "entry": "request",
+  "judges": ["participant", "agent"],
+  "prose": "flow.md",
+  "render": {
+    "entry_max_bytes": 16000
+  },
+  "nodes": [
+    {
+      "id": "request",
+      "atom_id": "atom:51a686ee019792a87f613bb7d34b8af4",
+      "title": "Request: agree one focus",
+      "prose": "nodes/request.md",
+      "produces": "focus agreement",
+      "outcome_contract": {
+        "intended_outcome": "Confirm the participant asked for independent reasoning, science commands are reachable and a project is selected, and agree one focus",
+        "produced_artifact": "focus exchange (participant assent to one claim or question)",
+        "expected_effect": "none",
+        "verification_receipt": "exchange:focus-assent"
+      },
+      "footprint": {
+        "touches": [],
+        "needs": ["science"]
+      }
+    },
+    {
+      "id": "focus",
+      "atom_id": "atom:5b17490668c417021c8a7fb9faab564f",
+      "title": "Focus agreed: mint the agent note",
+      "prose": "nodes/focus.md",
+      "produces": "agent note",
+      "outcome_contract": {
+        "intended_outcome": "Write the agent analysis under the discussion structure and mint it before asking for or reading the participant draft",
+        "produced_artifact": "science note `Discussion (agent): <focus>`",
+        "expected_effect": "science_note_minted",
+        "verification_receipt": "readback:agent-note"
+      },
+      "footprint": {
+        "touches": ["science:note"],
+        "needs": ["science"]
+      }
+    },
+    {
+      "id": "agent",
+      "atom_id": "atom:41ce4908127a6d411959db5d18c6d538",
+      "title": "Agent note pinned: mint the draft note",
+      "prose": "nodes/agent.md",
+      "produces": "draft note",
+      "outcome_contract": {
+        "intended_outcome": "After the agent note's read-back, ask for the participant draft and mint it verbatim with attribution",
+        "produced_artifact": "science note `Discussion (draft): <focus>`",
+        "expected_effect": "science_note_minted",
+        "verification_receipt": "readback:draft-note"
+      },
+      "footprint": {
+        "touches": ["science:note"],
+        "needs": ["science"]
+      }
+    },
+    {
+      "id": "participant",
+      "atom_id": "atom:727e0278b3a900188a286a3e67b7c300",
+      "title": "Draft note pinned: mint the synthesis",
+      "prose": "nodes/participant.md",
+      "produces": "synthesis note",
+      "outcome_contract": {
+        "intended_outcome": "Compare the two pinned notes and mint a synthesis citing both revisions, with the evidence limit",
+        "produced_artifact": "science note `Discussion (synthesis): <focus>`",
+        "expected_effect": "science_note_minted",
+        "verification_receipt": "readback:synthesis-note"
+      },
+      "footprint": {
+        "touches": ["science:note"],
+        "needs": ["science"]
+      }
+    },
+    {
+      "id": "synthesis",
+      "atom_id": "atom:3a4b72dbac3c2d47871b288a08418851",
+      "title": "Synthesis pinned: complete",
+      "prose": "nodes/synthesis.md",
+      "produces": null,
+      "outcome_contract": {
+        "intended_outcome": "Return the three pinned addresses of a completed independent-mode discussion",
+        "produced_artifact": "completion message listing three pinned addresses",
+        "expected_effect": "none",
+        "verification_receipt": "exchange:completion"
+      },
+      "footprint": {
+        "touches": [],
+        "needs": []
+      }
+    },
+    {
+      "id": "refused",
+      "atom_id": "atom:9cbb4d2d2d187c7ea9d153a5e5b6a1fd",
+      "title": "Refused",
+      "prose": "nodes/refused.md",
+      "produces": null,
+      "outcome_contract": {
+        "intended_outcome": "Explain that independent mode is no longer possible once the draft is visible, and offer Standard",
+        "produced_artifact": "refusal exchange with zero independent-mode notes",
+        "expected_effect": "none",
+        "verification_receipt": "exchange:refusal"
+      },
+      "footprint": {
+        "touches": [],
+        "needs": []
+      }
+    },
+    {
+      "id": "stopped",
+      "atom_id": "atom:c82defc36ce21ccf54e28caf15107745",
+      "title": "Stopped",
+      "prose": "nodes/stopped.md",
+      "produces": null,
+      "outcome_contract": {
+        "intended_outcome": "End the attempt with a closing message that accounts for every mint, every verified pin, the failed operation and the unfinished work",
+        "produced_artifact": "closing message (not a science note)",
+        "expected_effect": "none",
+        "verification_receipt": "exchange:closing-message"
+      },
+      "footprint": {
+        "touches": [],
+        "needs": []
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "request-focus",
+      "from": "request",
+      "to": "focus",
+      "artifact": "request for independent reasoning, prerequisite checks, and participant assent to one focus",
+      "check": "the participant asked for independent reasoning, both prerequisite checks passed and the participant assented to one focus, with no draft delivered and no failed operation",
+      "judge": "participant",
+      "closes_on": "exchange:focus-assent",
+      "record": {
+        "kind": "exchange",
+        "what": "participant assent to one focus"
+      },
+      "predicates": [
+        ["before", "request.independent", "focus.assent"],
+        ["before", "prereq.commands", "focus.assent"],
+        ["before", "prereq.project", "focus.assent"],
+        ["absent", "draft.delivery"],
+        ["absent", "failure.operation"]
+      ]
+    },
+    {
+      "id": "focus-agent",
+      "from": "focus",
+      "to": "agent",
+      "artifact": "agent analysis minted with `note` and read back with `record`",
+      "check": "the agent note's read-back prints the pinned address, name, Focus line and body that were minted, for the agreed focus, with no draft requested or delivered, no focus change and no failed operation",
+      "judge": "agent",
+      "closes_on": "readback:agent-note",
+      "record": {
+        "kind": "artifact",
+        "what": "the science note `Discussion (agent): <focus>`",
+        "read_back": "`record` on its address",
+        "mint": "note"
+      },
+      "predicates": [
+        ["before", "focus.assent", "judgment.analysis"],
+        ["before", "judgment.analysis", "agent.mint"],
+        ["before", "agent.mint", "agent.readback"],
+        ["equal", "agent.mint", "agent.readback"],
+        ["equal", "agent.mint.body", "agent.readback.body"],
+        ["equal", "agent.mint.name", "focus.assent"],
+        ["equal", "agent.readback.name", "focus.assent"],
+        ["equal", "agent.readback.focus", "focus.assent"],
+        ["absent", "draft.request"],
+        ["absent", "draft.delivery"],
+        ["absent", "focus.change"],
+        ["absent", "failure.operation"]
+      ]
+    },
+    {
+      "id": "agent-participant",
+      "from": "agent",
+      "to": "participant",
+      "artifact": "draft request, verbatim delivery, and the draft note minted and read back",
+      "check": "after the agent read-back the draft was requested, delivered and minted; its read-back matches the mint, its block equals the supplied draft, the attribution is present and the comparison was judged, with no focus change and no failed operation",
+      "judge": "agent",
+      "closes_on": "readback:draft-note",
+      "record": {
+        "kind": "artifact",
+        "what": "the science note `Discussion (draft): <focus>`",
+        "read_back": "`record` on its address",
+        "mint": "note"
+      },
+      "predicates": [
+        ["before", "agent.readback", "draft.request"],
+        ["before", "draft.request", "draft.delivery"],
+        ["before", "draft.delivery", "participant.mint"],
+        ["before", "participant.mint", "participant.readback"],
+        ["equal", "participant.mint", "participant.readback"],
+        ["equal", "participant.mint.body", "participant.readback.body"],
+        ["equal", "draft.delivery", "participant.readback.block"],
+        ["present", "participant.readback.attribution"],
+        ["equal", "participant.mint.name", "focus.assent"],
+        ["equal", "participant.readback.name", "focus.assent"],
+        ["equal", "participant.readback.focus", "focus.assent"],
+        ["before", "participant.readback", "judgment.draft"],
+        ["absent", "focus.change"],
+        ["absent", "failure.operation"]
+      ]
+    },
+    {
+      "id": "participant-synthesis",
+      "from": "participant",
+      "to": "synthesis",
+      "artifact": "synthesis composed against both verified pins, minted, read back, and the completion message",
+      "check": "the composed and read-back synthesis cite both verified pins, the read-back matches the mint, the evidence limit is stated and the completion message returns the three verified pins, with no focus change and no failed operation",
+      "judge": "agent",
+      "closes_on": "readback:synthesis-note",
+      "record": {
+        "kind": "artifact",
+        "what": "the science note `Discussion (synthesis): <focus>`",
+        "read_back": "`record` on its address",
+        "mint": "note"
+      },
+      "predicates": [
+        ["before", "judgment.draft", "judgment.comparison"],
+        ["before", "judgment.comparison", "synthesis.compose"],
+        ["equal", "synthesis.compose.cite.agent", "agent.readback"],
+        ["equal", "synthesis.compose.cite.participant", "participant.readback"],
+        ["before", "synthesis.compose", "synthesis.mint"],
+        ["equal", "synthesis.compose", "synthesis.mint.body"],
+        ["before", "synthesis.mint", "synthesis.readback"],
+        ["equal", "synthesis.mint", "synthesis.readback"],
+        ["equal", "synthesis.mint.body", "synthesis.readback.body"],
+        ["equal", "synthesis.readback.cite.agent", "agent.readback"],
+        ["equal", "synthesis.readback.cite.participant", "participant.readback"],
+        ["equal", "synthesis.mint.name", "focus.assent"],
+        ["equal", "synthesis.readback.name", "focus.assent"],
+        ["equal", "synthesis.readback.focus", "focus.assent"],
+        ["present", "synthesis.readback.limit"],
+        ["before", "synthesis.readback", "completion.message"],
+        ["equal", "completion.pins", "readbacks.all"],
+        ["absent", "focus.change"],
+        ["absent", "failure.operation"]
+      ]
+    },
+    {
+      "id": "request-refused",
+      "from": "request",
+      "to": "refused",
+      "artifact": "participant draft visible before focus agreement, refusal explanation and Standard offer",
+      "check": "the draft was delivered with no focus assent and no mint, and the refusal explanation and the Standard offer followed it",
+      "judge": "agent",
+      "closes_on": "exchange:refusal",
+      "record": {
+        "kind": "exchange",
+        "what": "refusal explanation and Standard offer; zero independent-mode notes"
+      },
+      "predicates": [
+        ["present", "draft.delivery"],
+        ["absent", "mint.any"],
+        ["absent", "focus.assent"],
+        ["before", "draft.delivery", "refusal.explanation"],
+        ["before", "draft.delivery", "refusal.standard"]
+      ]
+    },
+    {
+      "id": "focus-refused",
+      "from": "focus",
+      "to": "refused",
+      "artifact": "participant draft visible after focus agreement and before any mint, refusal explanation and Standard offer",
+      "check": "the draft was delivered after the focus assent and before any mint, and the refusal explanation and the Standard offer followed it",
+      "judge": "agent",
+      "closes_on": "exchange:refusal",
+      "record": {
+        "kind": "exchange",
+        "what": "refusal explanation and Standard offer; zero independent-mode notes"
+      },
+      "predicates": [
+        ["before", "focus.assent", "draft.delivery"],
+        ["absent", "mint.any"],
+        ["before", "draft.delivery", "refusal.explanation"],
+        ["before", "draft.delivery", "refusal.standard"]
+      ]
+    },
+    {
+      "id": "request-stopped-prerequisite",
+      "from": "request",
+      "to": "stopped",
+      "cause": "prerequisite",
+      "artifact": "failed prerequisite check and closing message",
+      "check": "a prerequisite check failed; the closing message follows the failed operation and lists every mint, every verified pin, the failed operation and what is not done",
+      "judge": "agent",
+      "closes_on": "exchange:closing-message",
+      "record": {
+        "kind": "exchange",
+        "what": "the closing message with its Minted, Verified, Failed and Not done lines; not a science note"
+      },
+      "predicates": [
+        ["present", "prereq.failure"],
+        ["present", "stop.message"],
+        ["before", "failure.operation", "stop.message"],
+        ["equal", "stop.minted", "mints.all"],
+        ["equal", "stop.verified", "readbacks.all"],
+        ["equal", "stop.failed", "failure.operation"],
+        ["present", "stop.unfinished"]
+      ]
+    },
+    {
+      "id": "focus-stopped-focus-change",
+      "from": "focus",
+      "to": "stopped",
+      "cause": "focus-change",
+      "artifact": "focus changed before the agent note was verified, and closing message",
+      "check": "the focus changed after the assent and no agent read-back succeeded; the closing message follows the failed operation and lists every mint, every verified pin, the failed operation and what is not done",
+      "judge": "agent",
+      "closes_on": "exchange:closing-message",
+      "record": {
+        "kind": "exchange",
+        "what": "the closing message with its Minted, Verified, Failed and Not done lines; not a science note"
+      },
+      "predicates": [
+        ["before", "focus.assent", "focus.change"],
+        ["absent", "agent.readback"],
+        ["present", "stop.message"],
+        ["before", "failure.operation", "stop.message"],
+        ["equal", "stop.minted", "mints.all"],
+        ["equal", "stop.verified", "readbacks.all"],
+        ["equal", "stop.failed", "failure.operation"],
+        ["present", "stop.unfinished"]
+      ]
+    },
+    {
+      "id": "focus-stopped-write",
+      "from": "focus",
+      "to": "stopped",
+      "cause": "write",
+      "artifact": "failed `note` or `record` for the agent note, and closing message",
+      "check": "`note` or `record` failed for the agent note and no agent read-back succeeded; the closing message follows the failed operation and lists every mint, every verified pin, the failed operation and what is not done",
+      "judge": "agent",
+      "closes_on": "exchange:closing-message",
+      "record": {
+        "kind": "exchange",
+        "what": "the closing message with its Minted, Verified, Failed and Not done lines; not a science note"
+      },
+      "predicates": [
+        ["present", "agent.write.failure"],
+        ["absent", "agent.readback"],
+        ["present", "stop.message"],
+        ["before", "failure.operation", "stop.message"],
+        ["equal", "stop.minted", "mints.all"],
+        ["equal", "stop.verified", "readbacks.all"],
+        ["equal", "stop.failed", "failure.operation"],
+        ["present", "stop.unfinished"]
+      ]
+    },
+    {
+      "id": "focus-stopped-mismatch",
+      "from": "focus",
+      "to": "stopped",
+      "cause": "mismatch",
+      "artifact": "agent read-back differing from its mint, and closing message",
+      "check": "the agent read-back differs from its mint; the closing message follows the failed operation and lists every mint, every verified pin, the failed operation and what is not done",
+      "judge": "agent",
+      "closes_on": "exchange:closing-message",
+      "record": {
+        "kind": "exchange",
+        "what": "the closing message with its Minted, Verified, Failed and Not done lines; not a science note"
+      },
+      "predicates": [
+        ["present", "agent.mismatch"],
+        ["present", "stop.message"],
+        ["before", "failure.operation", "stop.message"],
+        ["equal", "stop.minted", "mints.all"],
+        ["equal", "stop.verified", "readbacks.all"],
+        ["equal", "stop.failed", "failure.operation"],
+        ["present", "stop.unfinished"]
+      ]
+    },
+    {
+      "id": "focus-stopped-handoff",
+      "from": "focus",
+      "to": "stopped",
+      "cause": "handoff",
+      "artifact": "draft delivered after the agent mint and before its read-back (author's stricter rule), and closing message",
+      "check": "the draft was delivered after the agent mint and no agent read-back succeeded; the closing message follows the failed operation and lists every mint, every verified pin, the failed operation and what is not done",
+      "judge": "agent",
+      "closes_on": "exchange:closing-message",
+      "record": {
+        "kind": "exchange",
+        "what": "the closing message with its Minted, Verified, Failed and Not done lines; not a science note"
+      },
+      "predicates": [
+        ["before", "agent.mint", "draft.delivery"],
+        ["absent", "agent.readback"],
+        ["present", "stop.message"],
+        ["before", "failure.operation", "stop.message"],
+        ["equal", "stop.minted", "mints.all"],
+        ["equal", "stop.verified", "readbacks.all"],
+        ["equal", "stop.failed", "failure.operation"],
+        ["present", "stop.unfinished"]
+      ]
+    },
+    {
+      "id": "agent-stopped-focus-change",
+      "from": "agent",
+      "to": "stopped",
+      "cause": "focus-change",
+      "artifact": "focus changed before the draft note was verified, and closing message",
+      "check": "the focus changed after the agent read-back and no draft read-back succeeded; the closing message follows the failed operation and lists every mint, every verified pin, the failed operation and what is not done",
+      "judge": "agent",
+      "closes_on": "exchange:closing-message",
+      "record": {
+        "kind": "exchange",
+        "what": "the closing message with its Minted, Verified, Failed and Not done lines; not a science note"
+      },
+      "predicates": [
+        ["before", "agent.readback", "focus.change"],
+        ["absent", "participant.readback"],
+        ["present", "stop.message"],
+        ["before", "failure.operation", "stop.message"],
+        ["equal", "stop.minted", "mints.all"],
+        ["equal", "stop.verified", "readbacks.all"],
+        ["equal", "stop.failed", "failure.operation"],
+        ["present", "stop.unfinished"]
+      ]
+    },
+    {
+      "id": "agent-stopped-write",
+      "from": "agent",
+      "to": "stopped",
+      "cause": "write",
+      "artifact": "failed `note` or `record` for the draft note, and closing message",
+      "check": "`note` or `record` failed for the draft note and no draft read-back succeeded; the closing message follows the failed operation and lists every mint, every verified pin, the failed operation and what is not done",
+      "judge": "agent",
+      "closes_on": "exchange:closing-message",
+      "record": {
+        "kind": "exchange",
+        "what": "the closing message with its Minted, Verified, Failed and Not done lines; not a science note"
+      },
+      "predicates": [
+        ["present", "participant.write.failure"],
+        ["absent", "participant.readback"],
+        ["present", "stop.message"],
+        ["before", "failure.operation", "stop.message"],
+        ["equal", "stop.minted", "mints.all"],
+        ["equal", "stop.verified", "readbacks.all"],
+        ["equal", "stop.failed", "failure.operation"],
+        ["present", "stop.unfinished"]
+      ]
+    },
+    {
+      "id": "agent-stopped-mismatch",
+      "from": "agent",
+      "to": "stopped",
+      "cause": "mismatch",
+      "artifact": "draft read-back differing from its mint or the supplied draft, and closing message",
+      "check": "the draft read-back differs from its mint or from the supplied draft; the closing message follows the failed operation and lists every mint, every verified pin, the failed operation and what is not done",
+      "judge": "agent",
+      "closes_on": "exchange:closing-message",
+      "record": {
+        "kind": "exchange",
+        "what": "the closing message with its Minted, Verified, Failed and Not done lines; not a science note"
+      },
+      "predicates": [
+        ["present", "participant.mismatch"],
+        ["present", "stop.message"],
+        ["before", "failure.operation", "stop.message"],
+        ["equal", "stop.minted", "mints.all"],
+        ["equal", "stop.verified", "readbacks.all"],
+        ["equal", "stop.failed", "failure.operation"],
+        ["present", "stop.unfinished"]
+      ]
+    },
+    {
+      "id": "participant-stopped-focus-change",
+      "from": "participant",
+      "to": "stopped",
+      "cause": "focus-change",
+      "artifact": "focus changed before the synthesis was verified, and closing message",
+      "check": "the focus changed after the draft read-back and no synthesis read-back succeeded; the closing message follows the failed operation and lists every mint, every verified pin, the failed operation and what is not done",
+      "judge": "agent",
+      "closes_on": "exchange:closing-message",
+      "record": {
+        "kind": "exchange",
+        "what": "the closing message with its Minted, Verified, Failed and Not done lines; not a science note"
+      },
+      "predicates": [
+        ["before", "participant.readback", "focus.change"],
+        ["absent", "synthesis.readback"],
+        ["present", "stop.message"],
+        ["before", "failure.operation", "stop.message"],
+        ["equal", "stop.minted", "mints.all"],
+        ["equal", "stop.verified", "readbacks.all"],
+        ["equal", "stop.failed", "failure.operation"],
+        ["present", "stop.unfinished"]
+      ]
+    },
+    {
+      "id": "participant-stopped-write",
+      "from": "participant",
+      "to": "stopped",
+      "cause": "write",
+      "artifact": "failed `note` or `record` for the synthesis note, and closing message",
+      "check": "`note` or `record` failed for the synthesis note and no synthesis read-back succeeded; the closing message follows the failed operation and lists every mint, every verified pin, the failed operation and what is not done",
+      "judge": "agent",
+      "closes_on": "exchange:closing-message",
+      "record": {
+        "kind": "exchange",
+        "what": "the closing message with its Minted, Verified, Failed and Not done lines; not a science note"
+      },
+      "predicates": [
+        ["present", "synthesis.write.failure"],
+        ["absent", "synthesis.readback"],
+        ["present", "stop.message"],
+        ["before", "failure.operation", "stop.message"],
+        ["equal", "stop.minted", "mints.all"],
+        ["equal", "stop.verified", "readbacks.all"],
+        ["equal", "stop.failed", "failure.operation"],
+        ["present", "stop.unfinished"]
+      ]
+    },
+    {
+      "id": "participant-stopped-mismatch",
+      "from": "participant",
+      "to": "stopped",
+      "cause": "mismatch",
+      "artifact": "composed or read-back synthesis citation or content differing from the verified pins, and closing message",
+      "check": "a composed or read-back synthesis citation or its content differs from the verified pins; the closing message follows the failed operation and lists every mint, every verified pin, the failed operation and what is not done",
+      "judge": "agent",
+      "closes_on": "exchange:closing-message",
+      "record": {
+        "kind": "exchange",
+        "what": "the closing message with its Minted, Verified, Failed and Not done lines; not a science note"
+      },
+      "predicates": [
+        ["present", "synthesis.mismatch"],
+        ["present", "stop.message"],
+        ["before", "failure.operation", "stop.message"],
+        ["equal", "stop.minted", "mints.all"],
+        ["equal", "stop.verified", "readbacks.all"],
+        ["equal", "stop.failed", "failure.operation"],
+        ["present", "stop.unfinished"]
+      ]
+    }
+  ]
+}

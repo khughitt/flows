@@ -52,6 +52,21 @@ def records_gate(scratch, project):
             "triple": {"repository": "fixture:records", "path": "fixture/docs/specs/design.md", "blob": blob}}
 
 
+def test_ask_dry_run_uses_the_real_detached_inventory(scratch, project):
+    checkout, task, spec = project["checkout"], project["task"], project["spec"]
+    scratch.tasks(checkout, "edit", task, "--process", "planned", "--spec", "docs/specs/design.md")
+    scratch.tasks(checkout, "note", task, "gate: scoped")
+    before = scratch.show(checkout, task)
+    state, env = scratch.inbox([])
+    inbox_before = state.read_bytes()
+    result = scratch.gate(checkout, "ask", task, "designed", "--artifact", spec, "--dry-run", env=env)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == [task, "designed", scratch.git(checkout, "hash-object", spec), "designed"]
+    after = scratch.show(checkout, task)
+    assert before["task_revision"] == after["task_revision"]
+    assert state.read_bytes() == inbox_before
+
+
 def test_take_publishes_the_bundle_with_a_marker_for_the_records_file(scratch, records_gate, binding_environment):
     gate = records_gate
     result = scratch.gate(gate["checkout"], "take", gate["task"], QID, env=gate["env"])

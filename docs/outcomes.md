@@ -93,6 +93,10 @@ attribution; historical assignment is not randomized; exposure and follow-up
 quality come from the producer. A run with insufficient evidence checks the
 pipeline, not the effectiveness of flow.
 
+Token cost summaries show the observed median and total. A total based on only
+some units is labelled partial, and a group with no readings shows unavailable
+values.
+
 ## Cases and evidence
 
 `evals/cases/` contains case definitions in obs's `eval-case` 1 TOML frontmatter

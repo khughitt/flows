@@ -4,6 +4,8 @@ import importlib.util
 import json
 import os
 import re
+import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -21,9 +23,13 @@ spec = importlib.util.spec_from_loader("flow_graph", loader)
 fg = importlib.util.module_from_spec(spec)
 sys.modules["flow_graph"] = fg
 loader.exec_module(fg)
-FS = fg.load_flow_state()
+FS = fg.gate_state
 ROOT = Path(__file__).resolve().parents[1]
 GRAPH = json.loads((ROOT / "flow" / "graph.json").read_text())
+# The native flow: a core read for every task and a planned reference.
+CORE_SKILL = "skills/flow/SKILL.md"
+PLANNED_SKILL = "skills/flow/planned.md"
+PLANNED_STEPS = {"designed", "planned"}
 
 
 def test_committed_graph_checks_clean():
@@ -96,6 +102,59 @@ def test_render_filters_by_path():
     assert "scoped -->|model, artifact| implementing" in direct
 
 
+# --- the planned-child route: a child-only variant of implementing → verified ---------------
+
+def child_variant(g):
+    return edge(g, "implementing", "verified")["variants"][0]
+
+
+def test_the_review_edge_carries_the_planned_child_variant_and_keeps_its_reviewer():
+    review = edge(GRAPH, "implementing", "verified")
+    assert (review["judge"], review["closes_on"]) == ("reviewer", "document:review-record")
+    variant, = review["variants"]
+    assert (variant["id"], variant["path"], variant["judge"], variant["closes_on"]) == (
+        "deferred-review", "planned-step", "model", "artifact")
+    assert variant["obligation"] == {"kind": "parent_review", "from": "implementing", "to": "verified",
+                                     "closes_on": "document:review-record"}
+    parsed = FS.parse_note(variant["record"]["example"])
+    assert parsed.state == "verified" and parsed.verdict.deferred_to and parsed.verdict.reviewer == "none"
+
+
+def mutate_drop_the_child_variant(g):
+    del edge(g, "implementing", "verified")["variants"]
+
+
+def mutate_child_variant_judged_by_a_reviewer(g):
+    child_variant(g)["judge"] = "reviewer"
+
+
+def mutate_child_variant_example_claims_a_review(g):
+    child_variant(g)["record"]["example"] = "gate: verified tree:" + "0" * 40 + " — checks: x; review: none; reviewer: none"
+
+
+def mutate_child_variant_passes_its_obligation_nowhere(g):
+    child_variant(g)["obligation"]["to"] = "closed"
+
+
+@pytest.mark.parametrize("mutate, expect", [
+    (mutate_drop_the_child_variant, "edge variants are"),
+    (mutate_child_variant_judged_by_a_reviewer, "edge variants are"),
+    (mutate_child_variant_example_claims_a_review, "does not defer its review"),
+    (mutate_child_variant_passes_its_obligation_nowhere, "obligation implementing→closed"),
+])
+def test_check_rejects_each_child_variant_mutation(mutate, expect):
+    g = copy.deepcopy(GRAPH)
+    mutate(g)
+    found = fg.problems(g, FS)
+    assert any(expect in p for p in found), found
+
+
+def test_render_shows_the_child_variant_on_the_planned_path_only():
+    line = "implementing -->|planned-step deferred-review: model, artifact| verified"
+    assert line in fg.render(GRAPH, path="planned")
+    assert line not in fg.render(GRAPH, path="direct")
+
+
 def test_cli_check_and_render(tmp_path):
     r = subprocess.run([sys.executable, str(SCRIPT), "check"], cwd=ROOT, text=True, capture_output=True)
     assert (r.returncode, r.stdout.strip()) == (0, "ok"), r.stderr
@@ -147,7 +206,8 @@ def test_scan_step_markers_and_contract_sha256_literals():
 def test_committed_graph_is_schema_v2_and_sidecars_match():
     assert GRAPH["schema"] == 2
     for s in GRAPH["steps"]:
-        assert s["prose_ref"] == {"file": "skills/flow/SKILL.prospective.md", "marker": f"step:{s['id']}"}
+        file = PLANNED_SKILL if s["id"] in PLANNED_STEPS else CORE_SKILL
+        assert s["prose_ref"] == {"file": file, "marker": f"step:{s['id']}"}
         sidecar_path = ROOT / "flow" / "steps" / f"{s['id']}.json"
         assert sidecar_path.is_file()
         sidecar = json.loads(sidecar_path.read_text())
@@ -164,7 +224,8 @@ def test_check_rejects_marker_and_sidecar_mismatches(tmp_path):
         "flow/schemas/gate-question.schema.json",
         "flow/schemas/review-record.schema.json",
         "flow/graph.json",
-        "skills/flow/SKILL.prospective.md",
+        CORE_SKILL,
+        PLANNED_SKILL,
     ):
         dst = tmp_path / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -190,7 +251,7 @@ def test_check_rejects_marker_and_sidecar_mismatches(tmp_path):
     cap_path.write_text(json.dumps(cap_before))
     assert fg.problems(g, FS, root=tmp_path) == []
 
-    skill = tmp_path / "skills" / "flow" / "SKILL.prospective.md"
+    skill = tmp_path / "skills" / "flow" / "SKILL.md"
     orig_skill = skill.read_text()
     skill.write_text(orig_skill.replace("One task, a few states", "Changed prose inside marker"))
     assert any("prose_sha256" in p for p in fg.problems(g, FS, root=tmp_path))
@@ -210,7 +271,7 @@ def test_check_rejects_marker_and_sidecar_mismatches(tmp_path):
     fg.refresh_steps(tmp_path / "flow" / "graph.json", root=tmp_path)
     assert len(json.loads(cap_path.read_text())["revisions"]) == len(cap_after["revisions"])
 
-    # 4. Unclosed single-prefix marker in SKILL.prospective.md fails check
+    # 4. Unclosed single-prefix marker in SKILL.md fails check
     skill.write_text(orig_skill + "\n<!-- step:scoped atom:4a91c0e28b1447d09f3c1208e5a7b601 begin -->\n")
     assert any("marker" in p for p in fg.problems(g, FS, root=tmp_path))
     skill.write_text(orig_skill)
@@ -303,7 +364,7 @@ def test_stochastic_receipt_validates_worked_example_and_empty_pool(tmp_path):
         "stochastic_probe 2/2 complete (1 killed, 1 equivalent_or_redundant, pool e4c321dc); "
         "review: none; reviewer: codex/gpt-6.1-sol"
     )
-    assert FS.check_note(note) == (0, "gate verified")
+    assert fg.state_command.check_note(note) == (0, "gate verified")
 
     # Empty pool (|E| = 0) -> status: not-applicable, effective_k: 0
     empty = copy.deepcopy(EXAMPLE_RECEIPT)
@@ -360,91 +421,52 @@ def test_stochastic_receipt_enforces_outcome_triage_and_dispositions():
     assert fg.check_stochastic_receipt(to_doc) == []
 
 
-def test_prospective_skill_contains_embedded_templates_and_keeps_live_skill_unchanged():
-    text = (ROOT / "skills" / "flow" / "SKILL.prospective.md").read_text()
-    markers, errs = fg.scan_step_markers(text)
-    assert errs == []
-    assert "### Builder Check Subagent Prompt" in markers["scoped"]["text"]
-    assert "### Plan Reviewer Subagent Prompt" in markers["designed"]["text"]
-    assert "Closure Boundary Check" in markers["designed"]["text"]
-    assert "Residual Scope Accounting" in markers["designed"]["text"]
-    assert "### Implementer Subagent Prompt" in markers["implementing"]["text"]
-    assert "### Single-Subagent Batching Prompt" in markers["implementing"]["text"]
-    assert "### Fresh-Context Code Reviewer Prompt" in markers["verified"]["text"]
-    assert "e4c321dc71ce90be5766ed91b24e4c8ca14d7aabb6e52fc0c2774193cebc7e0c" in markers["verified"]["text"]
-    assert "(1 killed, 1 equivalent_or_redundant, pool e4c321dc)" in markers["verified"]["text"]
-    assert "retro: [<step>]" in markers["closed"]["text"]
-    # Live skills/flow/SKILL.md must remain untouched
-    r = subprocess.run(["git", "diff", "HEAD", "--", "skills/flow/SKILL.md"], cwd=ROOT, text=True, capture_output=True)
-    assert r.stdout == ""
+def test_skill_contains_embedded_templates():
+    core, core_errs = fg.scan_step_markers((ROOT / CORE_SKILL).read_text())
+    planned, planned_errs = fg.scan_step_markers((ROOT / PLANNED_SKILL).read_text())
+    assert core_errs == [] and planned_errs == []
+    assert set(core) == {"captured", "scoped", "implementing", "verified", "closed"}
+    assert set(planned) == PLANNED_STEPS
+    assert "### Builder Check Subagent Prompt" in planned["designed"]["text"]
+    assert "### Plan Reviewer Subagent Prompt" in planned["designed"]["text"]
+    assert "Closure Boundary Check" in planned["designed"]["text"]
+    assert "Residual Scope Accounting" in planned["designed"]["text"]
+    assert "### Implementer Subagent Prompt" in planned["planned"]["text"]
+    assert "### Single-Subagent Batching Prompt" in planned["planned"]["text"]
+    assert 'flow-state check <id> "$n"' in core["captured"]["text"]
+    assert "`--dry-run`" in planned["designed"]["text"]
+    assert "invalidated: <why>" in planned["planned"]["text"]
+    runbook = (ROOT / "docs" / "runbooks" / "tracked-gate.md").read_text()
+    assert 'flow-state" check "$id" "$note"' in runbook
+    assert "Look for `scoped`" in runbook
+    # The deferral reads the parent's recorded plan base, never a supplied ref
+    assert "--defer-review" in planned["planned"]["text"] and "--defer-review" in core["verified"]["text"]
+    assert "--defer-review --base" not in planned["planned"]["text"] + core["verified"]["text"]
+    assert 'n="plan base: $(git -C .worktrees/<id> rev-parse HEAD) <full-base-ref>"' in planned["designed"]["text"]
+    assert "tasks edit <id> --spec <path>" in planned["designed"]["text"]
+    # The reviewer reads the covered tree, not the committed range
+    assert "git diff <BASE_SHA> <TREE_F> --" in core["verified"]["text"]
+    assert "git diff <PREV_REVIEWED_TREE> <TREE_F> --" in core["verified"]["text"]
+    assert "### Fresh-Context Code Reviewer Prompt" in core["verified"]["text"]
+    assert "Python" in core["verified"]["text"]
+    assert "ast_if_guard_disable_v1" in core["verified"]["text"]
+    assert "Non-Python changes use targeted manual breaks" in core["verified"]["text"]
+    assert "(1 killed, 1 equivalent_or_redundant, pool e4c321dc)" in core["verified"]["text"]
+    assert "retro: [<step>]" in core["closed"]["text"]
+    # The core is read for every task: it stays under 15 KB (amendment flows-e1607f §2.3)
+    assert len((ROOT / CORE_SKILL).read_bytes()) < 15_000
 
 
-def test_prospective_skill_workspace_setup_creation_reuse_and_collision(tmp_path):
-    text = (ROOT / "skills" / "flow" / "SKILL.prospective.md").read_text()
-    markers, _ = fg.scan_step_markers(text)
-    m = re.search(r"```sh\n(# Workspace setup and reuse.*?)```", markers["planned"]["text"], re.S)
-    assert m is not None, "missing workspace setup shell block in step:planned"
-    script = m.group(1)
-
-    plan_dir = tmp_path / "real_plans"
-    plan_dir.mkdir()
-    plan_file = plan_dir / "plan.md"
-    plan_file.write_text("# Plan\n")
-    symlink_dir = tmp_path / "link_plans"
-    symlink_dir.symlink_to(plan_dir)
-    other_plan = plan_dir / "other.md"
-    other_plan.write_text("# Other\n")
-
-    ws = tmp_path / "ws"
-    env = {"PATH": "/usr/bin:/bin"}
-
-    # 1. Creation on empty workspace succeeds and writes physical PLAN_REAL
-    r1 = subprocess.run(
-        ["/bin/bash", "-euo", "pipefail", "-c", script],
-        env={**env, "WORKSPACE": str(ws), "PLAN": str(plan_file)},
-        text=True,
-        capture_output=True,
-    )
-    assert r1.returncode == 0, r1.stderr
-    assert (ws / "plan-path").read_text().strip() == str(plan_file.resolve())
-    # Simulate task completion and ruling entries in progress.md
-    with (ws / "progress.md").open("a") as f:
-        f.write("Task 1: complete (abc1234..def5678)\nRuling: R1 — keep schema strict; Why: safety; Cost: none\n")
-    saved_ledger = (ws / "progress.md").read_text()
-
-    # 2. Reuse via symlinked plan path succeeds and preserves progress.md byte-for-byte
-    r2 = subprocess.run(
-        ["/bin/bash", "-euo", "pipefail", "-c", script],
-        env={**env, "WORKSPACE": str(ws), "PLAN": str(symlink_dir / "plan.md")},
-        text=True,
-        capture_output=True,
-    )
-    assert r2.returncode == 0, r2.stderr
-    assert (ws / "progress.md").read_text() == saved_ledger
-
-    # 3. Reuse with a different plan path fails with exit 2 and leaves progress.md untouched
-    r3 = subprocess.run(
-        ["/bin/bash", "-euo", "pipefail", "-c", script],
-        env={**env, "WORKSPACE": str(ws), "PLAN": str(other_plan)},
-        text=True,
-        capture_output=True,
-    )
-    assert r3.returncode == 2
-    assert (ws / "progress.md").read_text() == saved_ledger
-
-    # 4. Occupied workspace without plan-path fails with exit 2 and preserves existing file
-    ws_occ = tmp_path / "ws_occ"
-    ws_occ.mkdir()
-    (ws_occ / "stray.txt").write_text("keep me\n")
-    r4 = subprocess.run(
-        ["/bin/bash", "-euo", "pipefail", "-c", script],
-        env={**env, "WORKSPACE": str(ws_occ), "PLAN": str(plan_file)},
-        text=True,
-        capture_output=True,
-    )
-    assert r4.returncode == 2
-    assert (ws_occ / "stray.txt").read_text() == "keep me\n"
-    assert not (ws_occ / "plan-path").exists()
+def test_planned_execution_uses_the_lore_workspace_procedure():
+    """Supported planned execution names lore's workspace scripts at their steps instead of
+    an inline copy of the setup script (lore tools/test_plan_workspace.py tests the scripts)."""
+    text = fg.scan_step_markers((ROOT / PLANNED_SKILL).read_text())[0]["planned"]["text"]
+    assert "Execution workspaces (active placement)" in text
+    init = text.index('"$LORE_ROOT/bin/plan-workspace-init" "$WORKSPACE" "$PLAN"')
+    start = text.index('"$LORE_ROOT/bin/plan-task-start" "$WORKSPACE" "$PLAN" "$N"')
+    done = text.index('"$LORE_ROOT/bin/plan-task-done" "$WORKSPACE" "$PLAN" "$N" "$BASE"')
+    assert init < start < done
+    assert "```sh\n# Workspace setup and reuse" not in text
 
 
 def test_enumerate_guard_mutations_and_run_probe_kills_and_restores_files(tmp_path):
@@ -479,7 +501,12 @@ def test_enumerate_guard_mutations_and_run_probe_kills_and_restores_files(tmp_pa
         "assert mod.check_val(5) == 'pos'\n"
     )
 
-    cands = fg.enumerate_guard_mutations(["mod.py", "README.md"], root=repo)
+    env = _init_isolated_git_repo(repo, tmp_path)
+    _git_out(["add", "-A"], repo, env)
+    _git_out(["commit", "-qm", "fixture"], repo, env)
+    base_sha = _git_out(["rev-parse", "HEAD"], repo, env)
+    tree_sha = _git_out(["write-tree"], repo, env)
+    cands = fg.enumerate_guard_mutations(["mod.py", "README.md"], repo, base_sha, tree_sha, diff_scope=False)
     assert [c["id"] for c in cands] == [
         "mod.py:2:x < 0",
         "mod.py:4:label == '→' and x == 0",
@@ -518,8 +545,6 @@ def test_enumerate_guard_mutations_and_run_probe_kills_and_restores_files(tmp_pa
     assert not (repo / "in-tree-receipt.json").exists()
 
     out_path = tmp_path / "receipt.json"
-    base_sha = "1" * 40
-    tree_sha = "2" * 40
     r = subprocess.run(
         [
             sys.executable,
@@ -568,6 +593,11 @@ def test_run_probe_empty_pool_and_survived_or_timeout_handling(tmp_path):
     # 1. Empty pool -> not-applicable, exit 0
     pure_file = repo / "pure.py"
     pure_file.write_text("def add(a, b):\n    return a + b\n")
+    env = _init_isolated_git_repo(repo, tmp_path)
+    _git_out(["add", "-A"], repo, env)
+    _git_out(["commit", "-qm", "fixture"], repo, env)
+    base = _git_out(["rev-parse", "HEAD"], repo, env)
+    tree = _git_out(["write-tree"], repo, env)
     empty_out = tmp_path / "empty-receipt.json"
     r_empty = subprocess.run(
         [
@@ -577,9 +607,9 @@ def test_run_probe_empty_pool_and_survived_or_timeout_handling(tmp_path):
             "--task",
             "flows-209eba",
             "--base",
-            "a" * 40,
+            base,
             "--head-tree",
-            "b" * 40,
+            tree,
             "--output",
             str(empty_out),
             "--no-git-diff",
@@ -604,6 +634,8 @@ def test_run_probe_empty_pool_and_survived_or_timeout_handling(tmp_path):
     guarded = repo / "guarded.py"
     orig_guarded = "def f(x):\n    if x > 10:\n        return 1\n    return 0\n"
     guarded.write_text(orig_guarded)
+    _git_out(["add", "guarded.py"], repo, env)
+    tree = _git_out(["write-tree"], repo, env)
     surv_out = tmp_path / "surv-receipt.json"
     r_surv = subprocess.run(
         [
@@ -613,9 +645,9 @@ def test_run_probe_empty_pool_and_survived_or_timeout_handling(tmp_path):
             "--task",
             "flows-209eba",
             "--base",
-            "a" * 40,
+            base,
             "--head-tree",
-            "b" * 40,
+            tree,
             "--output",
             str(surv_out),
             "--no-git-diff",
@@ -647,9 +679,9 @@ def test_run_probe_empty_pool_and_survived_or_timeout_handling(tmp_path):
             "--task",
             "flows-209eba",
             "--base",
-            "a" * 40,
+            base,
             "--head-tree",
-            "b" * 40,
+            tree,
             "--output",
             str(to_out),
             "--timeout-s",
@@ -679,9 +711,9 @@ def test_run_probe_empty_pool_and_survived_or_timeout_handling(tmp_path):
             "--task",
             "flows-209eba",
             "--base",
-            "a" * 40,
+            base,
             "--head-tree",
-            "b" * 40,
+            tree,
             "--output",
             str(to_out),
             "--timeout-s",
@@ -728,7 +760,7 @@ def _init_isolated_git_repo(repo: Path, tmp_path: Path) -> dict[str, str]:
     xdg = tmp_path / "git_xdg"
     home.mkdir(exist_ok=True)
     xdg.mkdir(exist_ok=True)
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env = {"PATH": os.environ["PATH"]}
     env.update(
         {
             "HOME": str(home),
@@ -763,7 +795,7 @@ def test_run_probe_isolates_source_and_bytecode_on_sigterm_and_same_size_guard(t
     subprocess.run(["git", "add", "m.py"], cwd=repo, env=env, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "guard"], cwd=repo, env=env, check=True)
     base_sha = _git_out(["rev-parse", "HEAD~1"], repo, env)
-    head_sha = _git_out(["rev-parse", "HEAD"], repo, env)
+    head_sha = _git_out(["write-tree"], repo, env)
 
     # 1. Same-size guard ('ready' -> 'False') within same timestamp second must not leave mutated .pyc in repo
     out_pyc = tmp_path / "pyc-receipt.json"
@@ -795,7 +827,7 @@ def test_run_probe_isolates_source_and_bytecode_on_sigterm_and_same_size_guard(t
     assert (r1.returncode, r1.stdout.strip()) == (0, "ok"), r1.stderr + r1.stdout
     assert mod.read_text() == orig_src_v2
     r_after = subprocess.run(
-        [sys.executable, "-c", "import m; assert m.f(True) == 1"],
+        [sys.executable, "-B", "-c", "import m; assert m.f(True) == 1"],
         cwd=repo,
         env=env,
         text=True,
@@ -866,7 +898,7 @@ def test_run_probe_rejects_broken_baseline_and_infra_exit_codes(tmp_path):
     subprocess.run(["git", "add", "m.py"], cwd=repo, env=env, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "guard"], cwd=repo, env=env, check=True)
     base_sha = _git_out(["rev-parse", "HEAD~1"], repo, env)
-    head_sha = _git_out(["rev-parse", "HEAD"], repo, env)
+    head_sha = _git_out(["write-tree"], repo, env)
 
     # Nonexistent pytest target exits 4 -> must fail baseline and record infra_error / status=incomplete, never killed
     out_broken = tmp_path / "broken-receipt.json"
@@ -928,7 +960,7 @@ def test_run_probe_enforces_probe_wide_deadline_and_reaps_descendants(tmp_path):
     subprocess.run(["git", "add", "m.py"], cwd=repo, env=env, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "guards"], cwd=repo, env=env, check=True)
     base_sha = _git_out(["rev-parse", "HEAD~1"], repo, env)
-    head_sha = _git_out(["rev-parse", "HEAD"], repo, env)
+    head_sha = _git_out(["write-tree"], repo, env)
 
     # 1. Three candidates with max_seconds=1 and a 2s sleep on mutant failure must finish in < 1.8s total
     # and must stop launching commands once the 1s deadline is exhausted (1 baseline + 1 mutant = 2 launches)
@@ -1034,11 +1066,11 @@ def test_enumerate_and_run_probe_fail_on_invalid_git_base_instead_of_widening_sc
     mod.write_text("def f(x):\n    if x > 0:\n        return 1\n    # comment only\n    return 0\n")
     subprocess.run(["git", "add", "mod.py"], cwd=repo, env=env, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "c2"], cwd=repo, env=env, check=True)
-    c2 = _git_out(["rev-parse", "HEAD"], repo, env)
+    c2 = _git_out(["write-tree"], repo, env)
 
-    assert fg.enumerate_guard_mutations(["mod.py"], root=repo, base_commit=c1) == []
-    with pytest.raises(ValueError, match="git diff"):
-        fg.enumerate_guard_mutations(["mod.py"], root=repo, base_commit="9" * 40)
+    assert fg.enumerate_guard_mutations(["mod.py"], root=repo, base_commit=c1, head_tree=c2) == []
+    with pytest.raises(ValueError, match="git rev-parse"):
+        fg.enumerate_guard_mutations(["mod.py"], root=repo, base_commit="9" * 40, head_tree=c2)
 
     bad_out = tmp_path / "bad-base-receipt.json"
     r_bad = subprocess.run(
@@ -1067,7 +1099,7 @@ def test_enumerate_and_run_probe_fail_on_invalid_git_base_instead_of_widening_sc
         capture_output=True,
     )
     assert r_bad.returncode == 1
-    assert "git diff" in r_bad.stderr
+    assert "git rev-parse" in r_bad.stderr
     assert not bad_out.exists()
 
 
@@ -1083,8 +1115,8 @@ SELF_REPORT = "self-report only; session transcript not yet cross-checked"
 
 
 def copy_step_fixture(root: Path) -> Path:
-    """The graph, schemas, prospective skill and sidecars, copied so a write stays in root."""
-    rels = ["flow/graph.json", "skills/flow/SKILL.prospective.md"]
+    """The graph, schemas, native skill and sidecars, copied so a write stays in root."""
+    rels = ["flow/graph.json", CORE_SKILL, PLANNED_SKILL]
     rels += [str(p.relative_to(ROOT)) for d in ("flow/schemas", "flow/steps") for p in (ROOT / d).glob("*.json")]
     for rel in rels:
         dst = root / rel
@@ -1192,7 +1224,7 @@ def test_record_retro_attributes_an_untagged_retro_by_step(tmp_path):
 
 def test_record_retro_refuses_a_sidecar_that_already_fails_check(tmp_path):
     graph_path = copy_step_fixture(tmp_path)
-    skill = tmp_path / "skills" / "flow" / "SKILL.prospective.md"
+    skill = tmp_path / "skills" / "flow" / "SKILL.md"
     skill.write_text(skill.read_text().replace("One task, a few states", "Changed prose inside marker"))
     path = tmp_path / "flow" / "steps" / "captured.json"
     before = path.read_text()
@@ -1312,3 +1344,174 @@ def test_record_retro_removes_its_temp_file_when_the_write_fails(tmp_path, monke
     with pytest.raises(OSError, match="disk full"):
         fg.record_retro(retro_entry(), "helped", "a", graph_path=graph_path, root=tmp_path, now=NOW)
     assert sorted(p.name for p in (tmp_path / "flow" / "steps").iterdir()) == before
+
+
+def test_run_probe_selects_from_the_covered_tree_not_only_the_committed_range(tmp_path):
+    """Only guards from covered regular blobs participate in the sample."""
+    repo = tmp_path / "repo"
+    env = _init_isolated_git_repo(repo, tmp_path)
+    (repo / ".gitignore").write_text("ignored.py\n")
+    (repo / "edited.py").write_text("def f(x):\n    return 0\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, env=env, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=repo, env=env, check=True)
+    base = _git_out(["rev-parse", "HEAD"], repo, env)
+    (repo / "edited.py").write_text("def f(x):\n    if x > 0:\n        return 1\n    return 0\n")
+    (repo / "added.py").write_text("def g(x):\n    if x < 0:\n        return -1\n    return 0\n")
+    (repo / "ignored.py").write_text("def h(x):\n    if x:\n        return 1\n    return 0\n")
+    out = tmp_path / "receipt.json"
+    (repo / "alias.py").symlink_to("added.py")
+    subprocess.run(["git", "add", "-A"], cwd=repo, env=env, check=True)
+    tree = _git_out(["write-tree"], repo, env)
+    _git_out(["reset", "-q"], repo, env)
+    # In-tree bookkeeping is outside this receipt. The baseline deliberately exits
+    # before any mutation so that a selection regression is harmless.
+    (repo / "tasks").mkdir()
+    (repo / "tasks" / "bookkeeping.py").write_text((repo / "added.py").read_text())
+    cmd = [sys.executable, str(SCRIPT), "run-probe", "--task", "flows-209eba", "--base", base,
+           "--head-tree", tree, "--output", str(out), "--k", "8", "--", sys.executable, "-c", "exit(4)"]
+    r = subprocess.run(
+        cmd,
+        cwd=repo, env=env, text=True, capture_output=True,
+    )
+    assert out.exists(), (r.returncode, r.stdout, r.stderr)
+    candidates = json.loads(out.read_text())["pool"]["ordered_candidates"]
+    assert candidates == ["added.py:2:x < 0", "edited.py:2:x > 0"], candidates
+    out.unlink()
+    (repo / "other.py").write_text("uncovered = True\n")
+    r = subprocess.run(cmd, cwd=repo, env=env, text=True, capture_output=True)
+    assert r.returncode == 1 and not out.exists(), "receipt must refuse a different covered tree"
+
+
+@pytest.mark.parametrize("layout", ["ordinary", "linked", "submodule"])
+def test_run_probe_refuses_when_baseline_changes_other_covered_input(tmp_path, layout):
+    repo = tmp_path / "repo"
+    env = _init_isolated_git_repo(repo, tmp_path)
+    (repo / "mod.py").write_text("def f(x):\n    if x:\n        return 1\n")
+    input_path = Path("input.txt")
+    source = repo
+    if layout == "submodule":
+        child = _init_isolated_git_repo(tmp_path / "child", tmp_path)
+        origin = tmp_path / "child"
+        (origin / input_path).write_text("baseline")
+        _git_out(["add", "-A"], origin, child)
+        _git_out(["commit", "-qm", "child"], origin, child)
+        _git_out(["-c", "protocol.file.allow=always", "submodule", "add", "-q", str(origin), "sub"], repo, env)
+        source = repo / "sub"
+        input_path = Path("sub/input.txt")
+    else:
+        (repo / input_path).write_text("baseline")
+    _git_out(["add", "-A"], repo, env)
+    _git_out(["commit", "-qm", "fixture"], repo, env)
+    if layout == "linked":
+        checkout = tmp_path / "linked"
+        _git_out(["worktree", "add", "-q", "--detach", str(checkout)], repo, env)
+        repo = checkout
+    # Generate the pinned objects before recording the source store inventory.
+    base = _git_out(["rev-parse", "HEAD"], repo, env)
+    tree = _git_out(["write-tree"], repo, env)
+    objects = ["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]
+    before = _git_out(objects, source, env)
+    out = tmp_path / "receipt.json"
+    command = [sys.executable, str(SCRIPT), "run-probe", "--task", "flows-209eba",
+               "--base", base, "--head-tree", tree,
+               "--no-git-diff", "--file", "mod.py", "--output", str(out),
+               "--", sys.executable, "-c", f"from pathlib import Path; Path({str(input_path)!r}).write_text('changed')"]
+    # A caller can enter with repository overrides from a Git hook. The
+    # verifier and its commands must still operate on this checkout's copy.
+    probe_env = dict(env, GIT_INDEX_FILE=str(tmp_path / "unused-index"),
+                     GIT_DIR=str(tmp_path / "unused-git"), GIT_OBJECT_DIRECTORY=str(tmp_path / "unused-objects"))
+    result = subprocess.run(command, cwd=repo, env=probe_env, text=True, capture_output=True)
+    assert result.returncode == 1 and "copy does not match" in result.stderr
+    assert not out.exists()
+    assert (repo / input_path).read_text() == "baseline"
+    assert _git_out(objects, source, env) == before
+
+
+def test_run_probe_times_out_copy_verification_once_for_remaining_candidates(tmp_path):
+    repo = tmp_path / "repo"
+    env = _init_isolated_git_repo(repo, tmp_path)
+    (repo / "mod.py").write_text("if a: pass\nif b: pass\nif c: pass\n")
+    _git_out(["add", "-A"], repo, env)
+    _git_out(["commit", "-qm", "fixture"], repo, env)
+    base = _git_out(["rev-parse", "HEAD"], repo, env)
+    tree = _git_out(["write-tree"], repo, env)
+    # A slow Git read in verification after the baseline. Its child would record
+    # completion if it survived past the remaining budget.
+    git = shutil.which("git", path=env["PATH"])
+    assert git
+    wrappers = tmp_path / "commands"
+    wrappers.mkdir()
+    wrapper = wrappers / "git"
+    baseline = tmp_path / "baseline"
+    starts = tmp_path / "verification-starts"
+    finished = tmp_path / "verification-finished"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        f"if test -e {shlex.quote(str(baseline))}; then\n"
+        f"  echo start >> {shlex.quote(str(starts))}\n"
+        f"  (sleep 2; touch {shlex.quote(str(finished))}) &\n"
+        "  wait\n"
+        "fi\n"
+        f'exec {shlex.quote(git)} "$@"\n'
+    )
+    wrapper.chmod(0o755)
+    out = tmp_path / "timeout.json"
+    command = [sys.executable, str(SCRIPT), "run-probe", "--task", "flows-209eba",
+               "--base", base, "--head-tree", tree, "--file", "mod.py", "--no-git-diff",
+               "--timeout-s", "1", "--output", str(out), "--",
+               sys.executable, "-c", f"from pathlib import Path; Path({str(baseline)!r}).touch()"]
+    result = subprocess.run(command, cwd=repo, env={**env, "PATH": str(wrappers) + os.pathsep + env["PATH"]},
+                            text=True, capture_output=True, timeout=5)
+    assert result.returncode == 1 and out.is_file(), result.stderr
+    assert [o["result"] for o in json.loads(out.read_text())["outcomes"]] == ["timeout"] * 3
+    assert starts.read_text().splitlines() == ["start"]
+    time.sleep(1.5)
+    assert not finished.exists()
+
+
+@pytest.mark.parametrize("phase", ["enumeration", "fingerprint", "copy"])
+def test_preparation_shares_probe_deadline(phase, tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    env = _init_isolated_git_repo(repo, tmp_path)
+    path = repo / "mod.py"
+    path.write_text("value = 1\n" if phase == "fingerprint" else "if ready: pass\n")
+    _git_out(["add", "-A"], repo, env)
+    _git_out(["commit", "-qm", "fixture"], repo, env)
+    base = _git_out(["rev-parse", "HEAD"], repo, env)
+    tree = _git_out(["write-tree"], repo, env)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    if phase == "enumeration":
+        owner, name = fg, "enumerate_guard_mutations"
+    elif phase == "fingerprint":
+        owner, name = fg.state_command, "fingerprint"
+    else:
+        owner, name = shutil, "copytree"
+    original = getattr(owner, name)
+    completed = tmp_path / "late-child"
+
+    def slow(*args, **kwargs):
+        subprocess.run([sys.executable, "-c",
+                        "import pathlib,sys,time; time.sleep(2.5); pathlib.Path(sys.argv[1]).touch()",
+                        str(completed)], env=env, check=True)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, slow)
+    started = time.monotonic()
+    receipt = fg.run_probe(task="flows-b494f6", base_commit=base, head_tree=tree, files=["mod.py"],
+                           command=["true"], root=repo, max_seconds=1, diff_scope=False)
+    assert time.monotonic() - started < 2, phase
+    assert receipt["status"] == "incomplete"
+    assert any("disposition" in e for e in fg.check_stochastic_receipt(receipt))
+    receipt["disposition"] = "deferred_with_reason: deterministic cases cover the change"
+    assert fg.check_stochastic_receipt(receipt) == []
+    if phase == "copy":
+        assert [o["result"] for o in receipt["outcomes"]] == ["timeout"]
+    else:
+        assert receipt["preparation_timeout"] == phase
+        assert receipt["pool"] is None and receipt["selection"] is None
+        assert receipt["chosen"] == receipt["outcomes"] == []
+        assert receipt["budget"]["effective_k"] is None
+        assert fg.check_stochastic_receipt({**receipt, "status": "not-applicable"})
+    time.sleep(max(0, started + 2.7 - time.monotonic()))
+    assert not completed.exists()
