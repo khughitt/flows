@@ -1,9 +1,9 @@
 # Flow directories: the format
 
 Type: data model, guide; document types 1. This is core format 3 (`"schema": 3`), the
-rendered-skill stamp version 1 and the `discussion` profile. It covers the directory a
+rendered-skill stamp version 1 and the `task` and `discussion` profiles. It covers the directory a
 flow lives in, `bin/flow-graph check --flow` and `skill --flow`, and what a host can
-verify without flows. The task flow is still a schema 2 graph, described in the
+verify without flows. The installed task flow is described in the
 [flow machine](flow-machine.md#graph-record).
 
 ## What is a flow
@@ -48,7 +48,7 @@ or at its end.
 | --- | --- |
 | `schema` | 3 |
 | `flow` | The name: lowercase letters, digits and hyphens. Equals the directory's name |
-| `profile` | Optional: a profile flows ships. Only `discussion` exists |
+| `profile` | Optional: `task` or `discussion` |
 | `title`, `description` | The rendered heading, and the skill's frontmatter description |
 | `entry` | The first node |
 | `judges` | The flow's own judge vocabulary; every edge's `judge` is in it |
@@ -141,6 +141,23 @@ judges it or what it leaves is generated into the rendered map at the source nod
 
 A flow outside flows has no profile in this version.
 
+### The `task` profile
+
+The [task manifest](../skills/flow/flow.json) adds a task-status list to each node
+and requires an `atom_id` bound to its step record. On each edge, `paths` selects
+direct work, planned work, or both. `closes_on` names what the judge examines.
+A `log` record gives the gate note to write and an example that flow-state must
+parse as the target gate, or the closing command `tasks done`. A `derived` record
+names the evidence that implies the transition.
+
+The optional `loop`, `subflow` and `stochastic` fields specify the corrective review
+loop, per-child execution and probe policy. Each `variants` entry identifies its
+path, evidence, check, judge, record and deferred obligation. The rendered exit map
+shows paths and variants at the source node. The profile checks the direct and
+planned chains, judges, gate examples and variant against the task machine.
+See the [task additions](../flow/schemas/flow-profile-task.schema.json) and
+[graph record](flow-machine.md#graph-record).
+
 ### The `discussion` profile
 
 For the draft-first discussion example in [flow/discuss/](../flow/discuss/flow.json);
@@ -227,9 +244,8 @@ source is a passing `flow-graph check --flow` on that exact tree.
 
 ## Step records and assessments
 
-The core requires no step records. A profile may; the `discussion` profile keeps one
-per node in `steps/<id>.json`, in the
-[step-record schema](../flow/schemas/step-record.schema.json) the task flow uses.
+Both shipped profiles keep one [step record](../flow/schemas/step-record.schema.json)
+per node in `steps/<id>.json`. A flow using only the core omits them.
 
 A record's active revision is its last. Its `prose_sha256` is the digest of the node's
 fragment file and its `contract_sha256` the digest of
@@ -275,7 +291,8 @@ bin/flow-graph check --flow flow/discuss
 
 Edit the manifest or a fragment, then run these in order: the skill is refused while a
 step record is stale, and the check fails until the skill is rendered again. `just
-check` runs the check on `flow/discuss`.
+check` checks both `flow/discuss` and `skills/flow`. Use the latter directory in
+the commands above when editing the installed task skill.
 
 ## Failures and limits
 

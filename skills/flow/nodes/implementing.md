@@ -1,0 +1,75 @@
+Watch each new test fail (RED) for the expected reason before the code
+(GREEN). Break the behaviour on the branch, never through a stash (that runs
+against the base), and keep the RED output. Code that reads a live store
+sweeps the real store; record the count. For planned parents and their children, read `nodes/planned.md`.
+
+Use the native reviewer by default. Band serves only an operator-designated
+attended occurrence, under `review dispatch` in `docs/flow-machine.md`; resolve
+its receipt and drain before the gate. Protected trials dispatch directly.
+
+### The verified gate from review records
+
+Run the registered flows root's `bin/review` by path from the worktree;
+`docs/flow-machine.md` there (**Review records and decisions**) has the JSON
+and failure contract. First read `review show <id> --kind impl` and the notes:
+active rounds follow the last gate note. Resolve an incomplete record before a
+new round; finish an earlier-procedure window under that procedure.
+
+1. **Prepare.** Rerun the checks on the tree you will gate, settle every case
+   a test names, and sweep for any pattern you fixed in one place. For direct
+   work, record 3–5 task-specific failure modes or boundary inputs in Review
+   Focus before verification and pin a test to each.
+2. **Review.** Give the reviewer (prompt below) the `fingerprint` tree. It
+   publishes its round with `<flows-root>/bin/review record <id> <file>`
+   before you act (else record its JSON with `--fallback-for
+   <harness>:<session>`).
+3. **Correct.** The gate binds to the tree the latest review read, so any
+   covered change after it, a minor fix included, needs a review of the new
+   tree. Tests show a fix works; the re-review shows a reviewer read the
+   gated tree.
+   - *Early:* settle every finding before touching code. Important ones go into one
+     RED → GREEN fix pass; a minor joins it or is deferred to an open owner.
+     A disposition in task records alone needs no re-review. If covered
+     content changed, one scoped re-review of the fix (prompt below) is the
+     next round. If it leaves an important finding, or more covered change is
+     needed, park `--waiting-on user --reason decision` with a recommendation.
+   - *Supported, trial units:* up to 6 reviews (`review: impl round 1..6`); each round is
+     one fix pass for its important findings and one scoped re-review; minors
+     are `minor (deferred)` ledger lines with an owner. Round 6 still open:
+     park `--waiting-on user --reason decision`.
+4. **Decide.** `<flows-root>/bin/review decide <id> impl <round> <file>`
+   (`flow/schemas/review-decisions.schema.json`): address critical and
+   important findings; a deferred minor names its open owner; a user-decided
+   finding records the person's own ruling, their words as the choice or the
+   option id they name. A delegated decision or your reading of their words
+   does not pass the gate.
+5. **Derive.** It needs every active round's record and dispositions and a
+   latest review on the current fingerprint:
+
+       ~/.agents/bin/flow-gate verdict note <id> --checks "<commands and results, no semicolons or newlines>"
+
+An early-stage planned step child that qualifies (`nodes/planned.md`, **Children's
+verified gate**) instead closes on its checks with `--defer-review`; the
+gate says `review: deferred to <parent-id>`, which is not a review.
+
+### Stochastic probe (`stochastic-receipt`)
+
+For Python parser, state reducer, validator, CLI contract or store reader
+changes, probe `if`/`elif` guards in regular files in `<f>` (`ast_if_guard_disable_v1`).
+Non-Python changes use targeted manual breaks.
+`~/.agents/bin/flow-graph run-probe --task <id> --base <base-sha> --head-tree <f> --output <dir>/stochastic-receipt.json [--file <rel-path> ...] -- <test-cmd>`
+(k 3, 60 s, `$0.00`). Triage, then `check-receipt <receipt>`. Empty pool:
+`not-applicable`. Give equivalent or invalid mutants a rationale. Kill
+`survived_behavior_change` with a new RED → GREEN test before advancing.
+For `timeout` or `infra_error`, set `disposition` to `retried_narrower:` or
+`deferred_with_reason:` before advancing. In `--checks`, e.g. `stochastic_probe 2/2
+complete (1 killed, 1 equivalent_or_redundant, pool e4c321dc)`.
+
+### Fresh-Context Code Reviewer Prompt
+
+```text
+You are performing a fresh-context independent code review for task <TASK_ID> in <WORKTREE_ABS_PATH> at covered tree `<TREE_F>`.
+Read the raw evidence: the spec/plan/brief, `git diff <BASE_SHA> <TREE_F> --` (a corrective re-review: `git diff <PREV_REVIEWED_TREE> <TREE_F> --`; never `<BASE_SHA>..HEAD`; in-tree, ignore the excluded tasks/, docs/specs/, docs/plans/), tests and receipts, not the implementer's summary.
+Confirm you have a shell, then execute as well as read: hand-trace the hardest assertions, run hostile and boundary inputs and the downstream consumer, try delete/rename/symlink cases where files or hooks are touched, and check every `Review Focus` item.
+Write your full report to <REPORT_PATH>. Write your review as JSON outside the covered tree in the submitted shape of <FLOWS_ROOT>/flow/schemas/review-record.schema.json (`artifact` `{"kind": "impl", "ref": {"tree": "<TREE_F>"}}`; findings with severity critical|important|minor and kind defect|decision; `verdict`, `summary`, `prior` rechecks, `consequences`, `limits` naming what you did not run; omit `round`, `reviewer`, `recorded`, `input_sha256`, `repository`, `blob`), and as your last step run `<FLOWS_ROOT>/bin/review record <TASK_ID> <JSON_PATH>` from <WORKTREE_ABS_PATH>; end with the handoff it prints. If it cannot run, return the JSON in a fenced block and say why.
+```

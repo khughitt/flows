@@ -48,7 +48,7 @@ this guard: never push its branch before moving it.
   skill, step records and profiles) behind `flow-graph`'s `--flow` verbs; its tests are
   in `tests/flow_format/`.
 - `flow/gate-notes.md`: parser contract, with `gate-notes.jsonl` beside it.
-  `flow/graph.json` is checked against flow-state; `flow/graph.md` is generated.
+  `flow/graph.md` is generated from `skills/flow/flow.json` with `bin/flow-graph render`.
   `flow/schemas/` holds payload/graph contracts; `gate-messages.jsonl` pins bundles.
 - `flow/discuss/`: a prospective, inactive second example (science's draft-first
   discussion) as a flow directory in the format `docs/flow-format.md` defines:
@@ -67,7 +67,10 @@ this guard: never push its branch before moving it.
 - `scripts/`: maintenance scripts (the pre-push lineage guard); their tests are in
   `tests/scripts/`.
 - `docs/`: machine, flow format, outcomes, trial references and typed-gate operation.
-  `skills/flow/`: current global operating procedure; `skills/pair/`: the pair procedure. `tools/`: vendored checks.
+  `skills/flow/`: installed task flow directory. Edit its manifest or bound fragments,
+  then run `bin/flow-graph refresh-steps --flow skills/flow`, `bin/flow-graph skill --flow skills/flow`
+  and `bin/flow-graph check --flow skills/flow`. Its task profile checks agreement with flow-state.
+  Regenerate `flow/graph.md` when the diagram changes. `skills/pair/`: the pair procedure. `tools/`: vendored checks.
 - New specs, plans, briefs and handoffs go in private records resolved by
   `tasks where`, alongside task records. Current public references are updated
   with their implementation; working history is not public authority.

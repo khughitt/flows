@@ -7,12 +7,12 @@ source = ["flows-912ac5"]
 
 [subject]
 kind = "tool"
-name = "flow-graph check (bin/flow-graph) and the graph (flow/graph.json)"
-version = ["flows@HEAD bin/flow-graph", "flows@HEAD flow/graph.json"]
+name = "flow-graph check (bin/flow-graph) and the graph (skills/flow/flow.json)"
+version = ["flows@HEAD bin/flow-graph", "flows@HEAD skills/flow/flow.json"]
 
 [[inputs]]
 kind = "fixture"
-ref = "flow/graph.json and the mutations of bin/test_flow_graph.py"
+ref = "skills/flow/flow.json and the mutations of bin/test_flow_graph.py"
 
 [expected]
 type = "choice"

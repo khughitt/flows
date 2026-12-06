@@ -2,8 +2,7 @@
 
 **Evaluation candidate.** Use this companion for saved-case walkthroughs.
 Selection for real work requires a separate activation decision. Read it with
-the [native flow](../../skills/flow/SKILL.md) and its
-[planned reference](../../skills/flow/planned.md), the
+the [native flow](../../skills/flow/SKILL.md) and the planning instructions it references, the
 [pair procedure](../../skills/pair/SKILL.md) and the
 [review record contract](../../docs/flow-machine.md#review-records-and-decisions).
 The substitutions below apply only to the proposed variant.

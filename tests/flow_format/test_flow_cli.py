@@ -4,6 +4,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import shutil
 import sys
 
 import pytest
@@ -119,15 +120,17 @@ def test_a_file_name_that_is_not_utf8_is_a_problem_line(capsys, sample):
     assert (code, err) == (1, "") and out.splitlines() == ["bad\\xff.txt: file name is not UTF-8"]
 
 
-def test_a_run_revision_is_refused_for_the_task_flow(capsys, tmp_path):
-    """The task flow has no stamp and no flow directory yet; its retros name no revision, as before."""
+def test_default_retro_records_the_observed_run_revision(capsys, tmp_path, monkeypatch):
+    task_flow = tmp_path / "flow"
+    shutil.copytree(ROOT / "skills" / "flow", task_flow)
+    monkeypatch.setattr(fg, "TASK_FLOW", task_flow)
     entry = tmp_path / "entry.json"
-    entry.write_text(json.dumps(retro_entry(text="[verified] reran the checks on the gated tree — caught a stale fingerprint")))
-    absent = tmp_path / "flow" / "graph.json"
-    code, out, err = run(capsys, "record-retro", "--graph", str(absent), "--entry", str(entry), "--helped",
+    entry.write_text(json.dumps(retro_entry(text="[verified] reran the checks on the gated tree")))
+    code, out, err = run(capsys, "record-retro", "--entry", str(entry), "--helped",
                          "--assessor", ASSESSOR, "--run-host-revision", "abc123")
-    assert (code, out) == (1, "")
-    assert err == "flow-graph: a run's revision is recorded on a flow directory's step record; give --flow\n"
+    assert (code, err) == (0, "") and out.startswith("asmt:")
+    assert record(task_flow, "verified")["assessments"][-1]["subject"]["run_revision"] == {
+        "kind": "host", "revision": "abc123"}
 
 
 def test_locators_are_relative_to_the_checkout_for_a_flow_inside_it(tmp_path):
@@ -247,7 +250,7 @@ def test_record_retro_cli_on_a_flow_directory(capsys, discuss, tmp_path):
     for extra, message in [
         (("--run-inputs", a[0]), "--run-inputs and --run-body go together"),
         (("--run-inputs", a[0], "--run-body", a[1], "--run-host-revision", "abc"), "name the run's revision once"),
-        (("--graph", "flow/graph.json"), "give one of --graph or --flow"),
+        (("--graph", "flow/graph.json"), "unexpected --graph"),
     ]:
         code, out, err = run(capsys, *base, *extra)
         assert (code, out) == (2, "") and message in err

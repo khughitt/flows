@@ -33,7 +33,7 @@ def _manifest(flow_dir: Path) -> tuple[dict | None, Profile | None, list[str]]:
     found = manifest_module.schema_problems(manifest, profile)
     if not found:
         found = manifest_module.structure_problems(manifest) + manifest_module.record_problems(manifest, profile)
-        if profile is not None:
+        if profile is not None and not found:
             found += profile.rules(manifest)
     return manifest, profile, found
 

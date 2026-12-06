@@ -51,15 +51,8 @@ def check_step_sidecar(
     prose_sha256: str,
     exp_contract_sha256: str,
     step_schema: dict,
-    *,
-    prose_from: str = "marker",
-    contract_from: str = "graph",
 ) -> list[str]:
-    """A step record against its schema, its step's identity and the active digests.
-
-    `prose_from` and `contract_from` name where the expected digests were taken, for the
-    messages: a marker block and a graph (schema 2), or a fragment and a manifest.
-    """
+    """A step record against its schema, node identity, fragment and manifest digests."""
     out: list[str] = []
     sid = step["id"]
     try:
@@ -76,11 +69,11 @@ def check_step_sidecar(
     active = revs[-1]
     if active["prose_sha256"] != prose_sha256:
         out.append(
-            f"step {sid} sidecar active prose_sha256 {active['prose_sha256']} != {prose_from} prose_sha256 {prose_sha256}"
+            f"step {sid} sidecar active prose_sha256 {active['prose_sha256']} != fragment prose_sha256 {prose_sha256}"
         )
     if active["contract_sha256"] != exp_contract_sha256:
         out.append(
-            f"step {sid} sidecar active contract_sha256 {active['contract_sha256']} != {contract_from} contract_sha256 {exp_contract_sha256}"
+            f"step {sid} sidecar active contract_sha256 {active['contract_sha256']} != manifest contract_sha256 {exp_contract_sha256}"
         )
 
     source_ids: set[str] = set()
@@ -174,8 +167,8 @@ def contract_sha256(manifest: dict, node_id: str) -> str:
 def record_problems(flow_dir: Path, manifest: dict, node: dict, record: dict) -> list[str]:
     """One step record against its node's current fragment and contract."""
     return check_step_sidecar(
-        record, {"id": node["id"], "atom_id": node["atom_id"]}, prose_sha256(flow_dir, node),
-        contract_sha256(manifest, node["id"]), _schema(), prose_from="fragment", contract_from="manifest",
+        record, node, prose_sha256(flow_dir, node),
+        contract_sha256(manifest, node["id"]), _schema(),
     )
 
 

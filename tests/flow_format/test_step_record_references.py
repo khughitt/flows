@@ -8,7 +8,7 @@ import pytest
 from flow_samples import ROOT
 from flows.flow_format import step_records
 
-RECORD = json.loads((ROOT / "flow" / "steps" / "verified.json").read_text())
+RECORD = json.loads((ROOT / "skills" / "flow" / "steps" / "verified.json").read_text())
 SCHEMA = json.loads((ROOT / "flow" / "schemas" / "step-record.schema.json").read_text())
 ATOM = RECORD["id"]
 OTHER = "atom:" + "0" * 32

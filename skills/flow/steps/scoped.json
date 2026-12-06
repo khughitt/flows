@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "id": "atom:5d83f1b96e254801a74c3109f6b8c702",
-  "step_id": "designed",
-  "title": "Human-approved design specification and implementation plan authoring",
+  "id": "atom:4a91c0e28b1447d09f3c1208e5a7b601",
+  "step_id": "scoped",
+  "title": "Scope brief, intent recovery, and worktree/spec preparation",
   "state": "active",
   "purpose": {
-    "text": "Bind human spec approval to an exact git blob revision via relay and translate the approved spec into right-sized TDD tasks with explicit footprints and closure boundaries.",
+    "text": "Recover human intent from task and session records, prepare the isolated task worktree, and produce either a direct worktree gate or a builder-checked design spec.",
     "basis": "observed",
     "sources": [
       "src:flow-machine-2026-09-15",
@@ -15,184 +15,275 @@
     ]
   },
   "impact": {
-    "tier": "high",
+    "tier": "work",
     "categories": [
-      "human-approval-gate",
-      "scope-boundary"
+      "intent-recovery",
+      "workspace-isolation"
     ],
-    "reason": "Governs the human design gate and enforces delivery-vs-activation boundary checks before planning closes."
+    "reason": "Shapes the approach, verification route, and delivery boundary before human design review or direct implementation."
   },
   "relations": [],
   "revisions": [
     {
-      "prose_sha256": "1e6972b0be7278fadf1ef2a96d32ef32ba64a63bffcc2205cb1940f11ace5704",
-      "contract_sha256": "145054d55cd946770edbfa03f03f4a02035fee03d261a9fc0b1335dcbd5a26c6",
+      "prose_sha256": "06d6bdff926bcdfecbb52e53b3fbc68b5c5e3af902f98cd6f7114a223fb72a75",
+      "contract_sha256": "cf3a3ffaafda81220b04b7c84318858cc0abe840fe8473c61b34e9e57c1b7bb4",
       "prose_locator": {
         "kind": "git",
         "owner": "flows",
         "path": "skills/flow/SKILL.prospective.md",
         "revision": null,
-        "reference": "step:designed marker block"
+        "reference": "step:scoped marker block"
       },
       "contract_locator": {
         "kind": "git",
         "owner": "flows",
         "path": "flow/graph.json",
         "revision": null,
-        "reference": "steps[id=designed] and outgoing edges"
+        "reference": "steps[id=scoped] and outgoing edges"
       }
     },
     {
-      "prose_sha256": "f0993ec7227c3bc0e7e6b1a625e10d071c6826bdfe162f9c245b859087e6b5b7",
-      "contract_sha256": "145054d55cd946770edbfa03f03f4a02035fee03d261a9fc0b1335dcbd5a26c6",
+      "prose_sha256": "3741a04e771b4b6b9994ae882c3163e5ae8dba00916006d68081997280872f86",
+      "contract_sha256": "cf3a3ffaafda81220b04b7c84318858cc0abe840fe8473c61b34e9e57c1b7bb4",
       "prose_locator": {
         "kind": "git",
         "owner": "flows",
         "path": "skills/flow/SKILL.prospective.md",
         "revision": null,
-        "reference": "step:designed marker block"
+        "reference": "step:scoped marker block"
       },
       "contract_locator": {
         "kind": "git",
         "owner": "flows",
         "path": "flow/graph.json",
         "revision": null,
-        "reference": "steps[id=designed] and outgoing edges"
+        "reference": "steps[id=scoped] and outgoing edges"
       }
     },
     {
-      "prose_sha256": "a65b0d6f312e344ddb4f78212a2ec596b9e342e928228fa1af2c13ee035be9f8",
-      "contract_sha256": "145054d55cd946770edbfa03f03f4a02035fee03d261a9fc0b1335dcbd5a26c6",
+      "prose_sha256": "8a22b32e86d6452a3fa7354c6f2a4d899c47da3d981a3d253be9c6c5b64e6f2b",
+      "contract_sha256": "cf3a3ffaafda81220b04b7c84318858cc0abe840fe8473c61b34e9e57c1b7bb4",
       "prose_locator": {
         "kind": "git",
         "owner": "flows",
         "path": "skills/flow/SKILL.prospective.md",
         "revision": null,
-        "reference": "step:designed marker block"
+        "reference": "step:scoped marker block"
       },
       "contract_locator": {
         "kind": "git",
         "owner": "flows",
         "path": "flow/graph.json",
         "revision": null,
-        "reference": "steps[id=designed] and outgoing edges"
+        "reference": "steps[id=scoped] and outgoing edges"
       }
     },
     {
-      "prose_sha256": "b739d2376d348e95a9558b943ab2d4ab0184ba19ee958ec9d0d286a71df91eac",
-      "contract_sha256": "145054d55cd946770edbfa03f03f4a02035fee03d261a9fc0b1335dcbd5a26c6",
+      "prose_sha256": "85fda2abb567d7bdb66ab4086e9d1ef7f9f93b57b6d67ab584c359037cd7272b",
+      "contract_sha256": "cf3a3ffaafda81220b04b7c84318858cc0abe840fe8473c61b34e9e57c1b7bb4",
       "prose_locator": {
         "kind": "git",
         "owner": "flows",
         "path": "skills/flow/SKILL.prospective.md",
         "revision": null,
-        "reference": "step:designed marker block"
+        "reference": "step:scoped marker block"
       },
       "contract_locator": {
         "kind": "git",
         "owner": "flows",
         "path": "flow/graph.json",
         "revision": null,
-        "reference": "steps[id=designed] and outgoing edges"
+        "reference": "steps[id=scoped] and outgoing edges"
       }
     },
     {
-      "prose_sha256": "65413e28314b1e81f44c8397148062bd68a1c8e269bf4c29631797af992b5ecd",
-      "contract_sha256": "1faabe20b0838f1c4c0405082c8bb6815e83a0b2dcc5a2e64e8a03d9db6007e8",
+      "prose_sha256": "fc9af92c0f71a3e19e3d3a2285a231ecf60d213b5fc54829e2d4b8823323e6f8",
+      "contract_sha256": "cf3a3ffaafda81220b04b7c84318858cc0abe840fe8473c61b34e9e57c1b7bb4",
       "prose_locator": {
         "kind": "git",
         "owner": "flows",
-        "path": "skills/flow/planned.prospective.md",
+        "path": "skills/flow/SKILL.prospective.md",
         "revision": null,
-        "reference": "step:designed marker block"
+        "reference": "step:scoped marker block"
       },
       "contract_locator": {
         "kind": "git",
         "owner": "flows",
         "path": "flow/graph.json",
         "revision": null,
-        "reference": "steps[id=designed] and outgoing edges"
+        "reference": "steps[id=scoped] and outgoing edges"
       }
     },
     {
-      "prose_sha256": "7e3853c9af4e942471e4d67af7aef70a73ea6d44af6bd9b77444d312678a1f43",
-      "contract_sha256": "1faabe20b0838f1c4c0405082c8bb6815e83a0b2dcc5a2e64e8a03d9db6007e8",
+      "prose_sha256": "108367a6c3ea4f45930be467bd78dbac4c484a9deff9a1e15b93b83a6eed68f9",
+      "contract_sha256": "cf3a3ffaafda81220b04b7c84318858cc0abe840fe8473c61b34e9e57c1b7bb4",
       "prose_locator": {
         "kind": "git",
         "owner": "flows",
-        "path": "skills/flow/planned.prospective.md",
+        "path": "skills/flow/SKILL.prospective.md",
         "revision": null,
-        "reference": "step:designed marker block"
+        "reference": "step:scoped marker block"
       },
       "contract_locator": {
         "kind": "git",
         "owner": "flows",
         "path": "flow/graph.json",
         "revision": null,
-        "reference": "steps[id=designed] and outgoing edges"
+        "reference": "steps[id=scoped] and outgoing edges"
       }
     },
     {
-      "prose_sha256": "c82afa866190576c1079d9d8e7d96757a1d5c37ecaf8783948fd10c3d4a8f78a",
-      "contract_sha256": "1faabe20b0838f1c4c0405082c8bb6815e83a0b2dcc5a2e64e8a03d9db6007e8",
+      "prose_sha256": "7884a8e374662edbfb06ca4f837b2b4ee8e33fb1d7fd20b223d1e2961d05fe96",
+      "contract_sha256": "cf3a3ffaafda81220b04b7c84318858cc0abe840fe8473c61b34e9e57c1b7bb4",
       "prose_locator": {
         "kind": "git",
         "owner": "flows",
-        "path": "skills/flow/planned.prospective.md",
+        "path": "skills/flow/SKILL.prospective.md",
         "revision": null,
-        "reference": "step:designed marker block"
+        "reference": "step:scoped marker block"
       },
       "contract_locator": {
         "kind": "git",
         "owner": "flows",
         "path": "flow/graph.json",
         "revision": null,
-        "reference": "steps[id=designed] and outgoing edges"
+        "reference": "steps[id=scoped] and outgoing edges"
       }
     },
     {
-      "prose_sha256": "c82afa866190576c1079d9d8e7d96757a1d5c37ecaf8783948fd10c3d4a8f78a",
-      "contract_sha256": "a6211dabae0bc8a1b7bda649dff77b0a6f4719dd4c1d265dad8d880de3834b35",
+      "prose_sha256": "091494c81a7d8c9b44679db98a2a3e96681f3fba53cd3f0a61d18d0f99de0225",
+      "contract_sha256": "cf3a3ffaafda81220b04b7c84318858cc0abe840fe8473c61b34e9e57c1b7bb4",
       "prose_locator": {
         "kind": "git",
         "owner": "flows",
-        "path": "skills/flow/planned.md",
+        "path": "skills/flow/SKILL.prospective.md",
         "revision": null,
-        "reference": "step:designed marker block"
+        "reference": "step:scoped marker block"
       },
       "contract_locator": {
         "kind": "git",
         "owner": "flows",
         "path": "flow/graph.json",
         "revision": null,
-        "reference": "steps[id=designed] and outgoing edges"
+        "reference": "steps[id=scoped] and outgoing edges"
       }
     },
     {
-      "prose_sha256": "b66ddd2b49b976a5753021977657d38e7fe335d1ccbc1fbfb47fbd4b1b9e9854",
-      "contract_sha256": "a6211dabae0bc8a1b7bda649dff77b0a6f4719dd4c1d265dad8d880de3834b35",
+      "prose_sha256": "41f1dcc57a131eebcbaa02defe936127fe73ef1ec3b1b389db5762bbde21ac15",
+      "contract_sha256": "cf3a3ffaafda81220b04b7c84318858cc0abe840fe8473c61b34e9e57c1b7bb4",
       "prose_locator": {
         "kind": "git",
         "owner": "flows",
-        "path": "skills/flow/planned.md",
+        "path": "skills/flow/SKILL.prospective.md",
         "revision": null,
-        "reference": "step:designed marker block"
+        "reference": "step:scoped marker block"
       },
       "contract_locator": {
         "kind": "git",
         "owner": "flows",
         "path": "flow/graph.json",
         "revision": null,
-        "reference": "steps[id=designed] and outgoing edges"
+        "reference": "steps[id=scoped] and outgoing edges"
+      }
+    },
+    {
+      "prose_sha256": "fb02208f2596f2f2f66549fdad81bd273434d3c4edfccbb5285606fda59d7cbf",
+      "contract_sha256": "cf3a3ffaafda81220b04b7c84318858cc0abe840fe8473c61b34e9e57c1b7bb4",
+      "prose_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "skills/flow/SKILL.prospective.md",
+        "revision": null,
+        "reference": "step:scoped marker block"
+      },
+      "contract_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "flow/graph.json",
+        "revision": null,
+        "reference": "steps[id=scoped] and outgoing edges"
+      }
+    },
+    {
+      "prose_sha256": "fb02208f2596f2f2f66549fdad81bd273434d3c4edfccbb5285606fda59d7cbf",
+      "contract_sha256": "5f04e90a7705519c18e5c6f559102befee6c9de80cca7e55be130fdddeb32e45",
+      "prose_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "skills/flow/SKILL.md",
+        "revision": null,
+        "reference": "step:scoped marker block"
+      },
+      "contract_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "flow/graph.json",
+        "revision": null,
+        "reference": "steps[id=scoped] and outgoing edges"
+      }
+    },
+    {
+      "prose_sha256": "6ee5ac5d9324f79782028520f798d6987d0bda8a22b37cc09853453eb46a8128",
+      "contract_sha256": "5f04e90a7705519c18e5c6f559102befee6c9de80cca7e55be130fdddeb32e45",
+      "prose_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "skills/flow/SKILL.md",
+        "revision": null,
+        "reference": "step:scoped marker block"
+      },
+      "contract_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "flow/graph.json",
+        "revision": null,
+        "reference": "steps[id=scoped] and outgoing edges"
+      }
+    },
+    {
+      "prose_sha256": "73abbc000e48c2b6a7f8b14021450928fef384dee3f60752249b68c1d46df4af",
+      "contract_sha256": "5f04e90a7705519c18e5c6f559102befee6c9de80cca7e55be130fdddeb32e45",
+      "prose_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "skills/flow/SKILL.md",
+        "revision": null,
+        "reference": "step:scoped marker block"
+      },
+      "contract_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "flow/graph.json",
+        "revision": null,
+        "reference": "steps[id=scoped] and outgoing edges"
+      }
+    },
+    {
+      "prose_sha256": "735bdd0f0b183eb1e92baafe07fc26e16c728e013e1b49e3e3760bcd78a65f8a",
+      "contract_sha256": "6bbe17fb04aaf7362abb5485c546cbd5f21c0e2bc83fbf60382559a9c4e021d6",
+      "inputs_sha256": "166b352d5606995c2ba8c0cd0e984696cde208466d331791289e563b72ffe26d",
+      "prose_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "skills/flow/nodes/scoped.md",
+        "revision": null,
+        "reference": "node scoped fragment"
+      },
+      "contract_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "skills/flow/flow.json",
+        "revision": null,
+        "reference": "nodes[id=scoped] and outgoing edges"
       }
     }
   ],
   "events": [
     {
-      "id": "evt:designed-origin",
+      "id": "evt:scoped-origin",
       "subject": {
         "binding": "revision",
-        "id": "atom:5d83f1b96e254801a74c3109f6b8c702",
+        "id": "atom:4a91c0e28b1447d09f3c1208e5a7b601",
         "prose_sha256": null,
         "contract_sha256": null
       },
@@ -206,7 +297,7 @@
         "authorship": {
           "actor": "user",
           "role": "goal",
-          "statement": "Paraphrase: user requested sparse gated flow steps with explicit provenance and revision-bound gates; agent authored the designed step contract and sidecar.",
+          "statement": "Paraphrase: user requested sparse gated flow steps with explicit provenance and revision-bound gates; agent authored the scoped step contract and sidecar.",
           "basis": "observed",
           "reason": null,
           "supplier": null,
@@ -249,11 +340,11 @@
   "assessments": [
     {
       "schema": 1,
-      "id": "asmt:designed-effectiveness-trial-1",
+      "id": "asmt:scoped-effectiveness-trial-1",
       "kind": "effectiveness",
       "subject": {
         "binding": "revision",
-        "id": "atom:5d83f1b96e254801a74c3109f6b8c702",
+        "id": "atom:4a91c0e28b1447d09f3c1208e5a7b601",
         "prose_sha256": null,
         "contract_sha256": null
       },

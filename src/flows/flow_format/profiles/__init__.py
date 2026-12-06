@@ -5,11 +5,11 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from ..profile import Profile
-from . import discussion
+from . import discussion, task
 
-__all__ = ["LOADERS", "discussion", "named"]
+__all__ = ["LOADERS", "discussion", "named", "task"]
 
-LOADERS: dict[str, Callable[[], Profile]] = {"discussion": discussion.load}
+LOADERS: dict[str, Callable[[], Profile]] = {"discussion": discussion.load, "task": task.load}
 
 
 def named(name: str) -> Profile:

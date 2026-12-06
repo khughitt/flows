@@ -16,7 +16,8 @@ class Profile:
     the `properties` and `required` names merged into it. `rules` returns the problems its
     added rules find in a manifest that already passes the core. `exit_note` returns the
     words that qualify one exit in the rendered map (a field that decides which exit
-    applies, who judges it or what it leaves), or None.
+    applies, who judges it or what it leaves), or None. A profile with alternative gates
+    supplies their lines under the main exit with `exit_details`.
     """
 
     name: str
@@ -24,3 +25,4 @@ class Profile:
     step_records: bool
     rules: Callable[[dict], list[str]]
     exit_note: Callable[[dict], str | None]
+    exit_details: Callable[[dict], list[str]] | None = None

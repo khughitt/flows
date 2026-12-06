@@ -1,20 +1,12 @@
 #!/usr/bin/env python3
-"""The flow graph: check flow/graph.json against flow-state and step sidecars, and render it;
-check a flow directory (core format 3) and write its skill.
+"""Check a flow directory, render its skill and maintain its step records.
 
-flow-graph check [--graph PATH]                    exit 0 and "ok" when the file agrees with the
-                                                   derivation, step markers, sidecars, and machine
-                                                   invariants; exit 1 with one problem per line
-flow-graph check --flow DIR                        the same verdict for a flow directory: manifest,
-                                                   structure, records, bound prose and closed
-                                                   directory, the rendered SKILL.md, profile rules
-flow-graph skill --flow DIR                        render DIR/SKILL.md and stamp it; refuses a flow
-                                                   that fails its check or exceeds its entry budget
-flow-graph render [--graph PATH] [--path direct|planned]   print flow/graph.md's content (Mermaid)
-flow-graph refresh-steps [--graph PATH]            append active prose/contract hashes to flow/steps/*.json
-flow-graph refresh-steps --flow DIR                the same for DIR/steps/*.json, with the inputs digest
-flow-graph check-receipt <path>                    validate a stochastic-receipt JSON file
-flow-graph record-retro [--graph PATH | --flow DIR] --entry PATH|- (--helped|--hurt) --assessor LABEL
+flow-graph check [--flow DIR]                       validate the directory and its rendered skill
+flow-graph skill --flow DIR                         render DIR/SKILL.md within its entry budget
+flow-graph render [--path direct|planned]           print the task flow diagram (Mermaid)
+flow-graph refresh-steps [--flow DIR]               append active revisions with the inputs digest
+flow-graph check-receipt <path>                     validate a stochastic-receipt JSON file
+flow-graph record-retro [--flow DIR] --entry PATH|- (--helped|--hurt) --assessor LABEL
            [--step ID] [--session HARNESS:ID ... --observed TEXT]
            [--run-inputs SHA256 --run-body SHA256 | --run-host-revision REV]
                                                    record one `retros --json` entry on its step's
@@ -25,6 +17,7 @@ flow-graph record-retro [--graph PATH | --flow DIR] --entry PATH|- (--helped|--h
 flow-graph run-probe --task ID --base SHA --head-tree SHA --output PATH [--k N] [--timeout-s S] [--cwd DIR] [--disposition TEXT] [--no-git-diff] [--file REL ...] -- CMD [ARG ...]
 
 
+The default flow directory is skills/flow.
 Exit codes: 0 ok, 1 problems or error, 2 usage.
 Contract: docs/flow-machine.md#graph-record; docs/flow-format.md for a flow directory.
 """
@@ -55,192 +48,11 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from flows import gate_state  # noqa: E402
 from flows.commands import state as state_command  # noqa: E402
 from flows.flow_format import check as flow_check, directory as flow_directory  # noqa: E402
-from flows.flow_format import skill as flow_skill, step_records  # noqa: E402
-from flows.flow_format.step_records import check_step_sidecar  # noqa: E402
-GRAPH = ROOT / "flow" / "graph.json"
-SCHEMAS = ROOT / "flow" / "schemas"
-SCHEMA = SCHEMAS / "graph.schema.json"
-STEP_SCHEMA = SCHEMAS / "step-record.schema.json"
-RECEIPT_SCHEMA = SCHEMAS / "stochastic-receipt.schema.json"
-DIRECT = ["captured", "scoped", "implementing", "verified", "closed"]
+from flows.flow_format import step_records  # noqa: E402
 
-PLANNED = ["captured", "scoped", "designed", "planned", "implementing", "verified", "closed"]
-HUMAN = [("scoped", "designed"), ("designed", "planned")]
-REVIEWER = [("implementing", "verified", "document:review-record")]
-# The planned-child route: a step child closes on its checks; the parent's review edge keeps the obligation.
-VARIANTS = [("implementing", "verified", "deferred-review", "planned-step", "model", "artifact")]
-
-MARKER_BEGIN_RE = re.compile(r"^<!-- step:([a-z]+) (atom:[0-9a-f]{32}) begin -->$")
-MARKER_END_RE = re.compile(r"^<!-- step:([a-z]+) (atom:[0-9a-f]{32}) end -->$")
-MARKER_CANDIDATE_RE = re.compile(r"^<!--\s*step:")
-FENCE_RE = re.compile(r"^\s*(```+|~~~+)")
-
-
-def chain(edges: list[dict], path: str) -> list[str] | None:
-    """The steps a path visits from captured, or None when its edges are not one simple chain."""
-    nxt: dict[str, str] = {}
-    for e in edges:
-        if path in e["paths"]:
-            if e["from"] in nxt:
-                return None
-            nxt[e["from"]] = e["to"]
-    out = ["captured"]
-    while out[-1] in nxt:
-        step = nxt[out[-1]]
-        if step in out:
-            return None
-        out.append(step)
-    return out if len(nxt) == len(out) - 1 else None
-
-
-def is_noted(record) -> bool:
-    return isinstance(record, dict) and "note" in record
-
-
-def scan_step_markers(text: str) -> tuple[dict[str, dict], list[str]]:
-    """Scan Markdown text for paired <!-- step:<id> atom:<32 hex> begin/end --> markers outside code fences."""
-    markers: dict[str, dict] = {}
-    errors: list[str] = []
-    fence_char: str | None = None
-    fence_len = 0
-    open_step: str | None = None
-    open_atom: str | None = None
-    buf: list[str] = []
-
-    for lineno, raw_line in enumerate(text.splitlines(keepends=True), start=1):
-        stripped = raw_line.rstrip("\r\n")
-        m_fence = FENCE_RE.match(stripped)
-        if m_fence:
-            token = m_fence.group(1)
-            if fence_char is None:
-                fence_char = token[0]
-                fence_len = len(token)
-            elif token[0] == fence_char and len(token) >= fence_len and stripped.strip() == token:
-                fence_char = None
-                fence_len = 0
-
-        if fence_char is None:
-            m_begin = MARKER_BEGIN_RE.match(stripped)
-            m_end = MARKER_END_RE.match(stripped)
-            if m_begin:
-                step_id, atom_id = m_begin.group(1), m_begin.group(2)
-                if open_step is not None:
-                    errors.append(f"line {lineno}: nested step marker for step:{step_id} inside unclosed step:{open_step}")
-                elif step_id in markers:
-                    errors.append(f"line {lineno}: duplicate step marker for step:{step_id}")
-                else:
-                    open_step = step_id
-                    open_atom = atom_id
-                    buf = []
-                continue
-            if m_end:
-                step_id, atom_id = m_end.group(1), m_end.group(2)
-                if open_step is None:
-                    errors.append(f"line {lineno}: unexpected end marker for step:{step_id} with no open marker")
-                elif step_id != open_step or atom_id != open_atom:
-                    errors.append(
-                        f"line {lineno}: end marker (step:{step_id}, {atom_id}) does not match open marker (step:{open_step}, {open_atom})"
-                    )
-                    open_step = None
-                    open_atom = None
-                    buf = []
-                else:
-                    block_text = "".join(buf)
-                    markers[step_id] = {
-                        "atom_id": atom_id,
-                        "text": block_text,
-                        "sha256": hashlib.sha256(block_text.encode("utf-8")).hexdigest(),
-                    }
-                    open_step = None
-                    open_atom = None
-                    buf = []
-                continue
-            if MARKER_CANDIDATE_RE.match(stripped):
-                errors.append(f"line {lineno}: malformed step marker: {stripped!r}")
-                continue
-
-        if open_step is not None:
-            buf.append(raw_line)
-
-    if open_step is not None:
-        errors.append(f"unclosed step marker for step:{open_step}")
-
-    return markers, errors
-
-
-def contract_sha256(graph: dict, step_id: str) -> str:
-    """Compute canonical UTF-8 SHA-256 of a step object and its outgoing edges/back_edges."""
-    step_obj = next(s for s in graph["steps"] if s["id"] == step_id)
-    payload = {
-        "step": step_obj,
-        "edges": [e for e in graph["edges"] if e["from"] == step_id],
-        "back_edges": [b for b in graph["back_edges"] if b["from"] == step_id],
-    }
-    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    return hashlib.sha256(raw).hexdigest()
-
-
-def refresh_steps(graph_path: Path = GRAPH, root: Path = ROOT) -> None:
-    """Append a new active (prose_sha256, contract_sha256) revision to flow/steps/<id>.json when changed."""
-    graph = json.loads(graph_path.read_text())
-    marker_cache: dict[str, dict[str, dict]] = {}
-    for s in graph["steps"]:
-        rel_file = s["prose_ref"]["file"]
-        if rel_file not in marker_cache:
-            skill_path = root / rel_file
-            markers, errs = scan_step_markers(skill_path.read_text())
-            if errs:
-                raise ValueError(f"{rel_file}: {'; '.join(errs)}")
-            marker_cache[rel_file] = markers
-        markers = marker_cache[rel_file]
-        sid = s["id"]
-        if sid not in markers:
-            raise ValueError(f"{rel_file}: missing marker step:{sid}")
-        p_sha = markers[sid]["sha256"]
-        c_sha = contract_sha256(graph, sid)
-        sidecar_path = root / "flow" / "steps" / f"{sid}.json"
-        sidecar = json.loads(sidecar_path.read_text())
-        last = sidecar["revisions"][-1]
-        if last["prose_sha256"] == p_sha and last["contract_sha256"] == c_sha:
-            continue
-        prose_loc = (
-            dict(last["prose_locator"])
-            if isinstance(last.get("prose_locator"), dict)
-            else {
-                "kind": "git",
-                "owner": "flows",
-                "path": rel_file,
-                "revision": None,
-                "reference": f"{s['prose_ref']['marker']} marker block",
-            }
-        )
-        prose_loc["path"] = rel_file
-        prose_loc["revision"] = None
-        contract_loc = (
-            dict(last["contract_locator"])
-            if isinstance(last.get("contract_locator"), dict)
-            else {
-                "kind": "git",
-                "owner": "flows",
-                "path": "flow/graph.json",
-                "revision": None,
-                "reference": f"steps[id={sid}] and outgoing edges",
-            }
-        )
-        contract_loc["revision"] = None
-        sidecar["revisions"].append(
-            {
-                "prose_sha256": p_sha,
-                "contract_sha256": c_sha,
-                "prose_locator": prose_loc,
-                "contract_locator": contract_loc,
-            }
-        )
-        sidecar_path.write_text(json.dumps(sidecar, indent=2, ensure_ascii=False) + "\n")
-
+TASK_FLOW = ROOT / "skills" / "flow"
 
 SELF_REPORT_LIMIT = "self-report only; session transcript not yet cross-checked"
 UNBOUND_REVISION_LIMIT = "the retro note does not record which step revision was in effect"
@@ -265,18 +77,6 @@ def load_retros():
     return _RETROS
 
 
-def _step_check(graph: dict, step: dict, sidecar: dict, root: Path) -> list[str]:
-    """check_step_sidecar against the step's current marker and contract hashes."""
-    rel_file = step["prose_ref"]["file"]
-    markers, errs = scan_step_markers((root / rel_file).read_text())
-    if errs:
-        return [f"{rel_file}: {e}" for e in errs]
-    if step["id"] not in markers:
-        return [f"{rel_file}: missing marker step:{step['id']}"]
-    step_schema = json.loads((root / "flow" / "schemas" / "step-record.schema.json").read_text())
-    return check_step_sidecar(sidecar, step, markers[step["id"]]["sha256"], contract_sha256(graph, step["id"]), step_schema)
-
-
 def record_retro(
     entry: dict,
     outcome: str,
@@ -285,13 +85,11 @@ def record_retro(
     step: str | None = None,
     sessions: list[str] = (),
     observed: str | None = None,
-    graph_path: Path = GRAPH,
-    root: Path = ROOT,
-    flow_dir: Path | None = None,
+    flow_dir: Path = TASK_FLOW,
     run_revision: dict | None = None,
     now: str | None = None,
 ) -> str:
-    """Append one curated retro to flow/steps/<step>.json and return the id it recorded.
+    """Append one curated retro to the flow directory’s steps/<step>.json and return the id it recorded.
 
     With `flow_dir` the step is a node of that flow directory and the record is its
     steps/<node>.json. `run_revision` names the revision the judged run used, from evidence
@@ -324,8 +122,6 @@ def record_retro(
     sid = tagged or step
     if sid is None:
         raise ValueError("retro has no [<step>] tag; attribute it with --step")
-    if run_revision is not None and flow_dir is None:
-        raise ValueError("a run's revision is recorded on a flow directory's step record; give --flow")
     if run_revision is not None:
         stamp = {"kind", "inputs_sha256", "body_sha256"}
         well_formed = (
@@ -337,26 +133,17 @@ def record_retro(
         )
         if not well_formed:
             raise ValueError("the run's revision is a stamp's two sha256 digests or one host revision without spaces")
-    if flow_dir is not None:
-        manifest, profile = flow_check.load(flow_dir)
-        if profile is None or not profile.step_records:
-            raise ValueError(f"flow {manifest['flow']} keeps no step records: no profile requires them")
-        step_obj = next((n for n in manifest["nodes"] if n["id"] == sid), None)
-        if step_obj is None:
-            raise ValueError(f"{sid!r} is not a node of the flow in {flow_dir}")
-        steps_dir = flow_dir / flow_directory.STEPS
+    manifest, profile = flow_check.load(flow_dir)
+    if profile is None or not profile.step_records:
+        raise ValueError(f"flow {manifest['flow']} keeps no step records: no profile requires them")
+    step_obj = next((n for n in manifest["nodes"] if n["id"] == sid), None)
+    if step_obj is None:
+        raise ValueError(f"{sid!r} is not a node of the flow in {flow_dir}")
+    steps_dir = flow_dir / flow_directory.STEPS
 
-        def check(doc: dict) -> list[str]:
-            return step_records.record_problems(flow_dir, manifest, step_obj, doc)
-    else:
-        graph = json.loads(graph_path.read_text())
-        step_obj = next((s for s in graph["steps"] if s["id"] == sid), None)
-        if step_obj is None:
-            raise ValueError(f"{sid!r} is not a step in {graph_path}")
-        steps_dir = root / "flow" / "steps"
+    def check(doc: dict) -> list[str]:
+        return step_records.record_problems(flow_dir, manifest, step_obj, doc)
 
-        def check(doc: dict) -> list[str]:
-            return _step_check(graph, step_obj, doc, root)
     path = steps_dir / f"{sid}.json"
     sidecar = json.loads(path.read_text())
     found = check(sidecar)
@@ -460,10 +247,10 @@ def record_retro(
 
 
 def _record_retro_cli(rest: list[str]) -> int:
-    usage = ("flow-graph: usage: flow-graph record-retro [--graph PATH | --flow DIR] --entry PATH|- (--helped|--hurt) "
+    usage = ("flow-graph: usage: flow-graph record-retro [--flow DIR] --entry PATH|- (--helped|--hurt) "
              "--assessor LABEL [--step ID] [--session HARNESS:ID ... --observed TEXT] "
              "[--run-inputs SHA256 --run-body SHA256 | --run-host-revision REV]")
-    opts: dict = {"graph": None, "flow": None, "entry": None, "outcome": None, "assessor": None,
+    opts: dict = {"flow": TASK_FLOW, "entry": None, "outcome": None, "assessor": None,
                   "step": None, "sessions": [], "observed": None,
                   "run-inputs": None, "run-body": None, "run-host-revision": None}
     while rest:
@@ -473,13 +260,13 @@ def _record_retro_cli(rest: list[str]) -> int:
                 print(f"{usage}\nflow-graph: give one of --helped or --hurt", file=sys.stderr)
                 return 2
             opts["outcome"] = flag[2:]
-        elif flag in ("--graph", "--flow", "--entry", "--assessor", "--step", "--session", "--observed",
+        elif flag in ("--flow", "--entry", "--assessor", "--step", "--session", "--observed",
                       "--run-inputs", "--run-body", "--run-host-revision") and rest:
             value = rest.pop(0)
             if flag == "--session":
                 opts["sessions"].append(value)
             else:
-                opts[flag[2:]] = Path(value) if flag in ("--graph", "--flow") else value
+                opts[flag[2:]] = Path(value) if flag == "--flow" else value
         else:
             print(f"{usage}\nflow-graph: unexpected {flag}", file=sys.stderr)
             return 2
@@ -487,9 +274,6 @@ def _record_retro_cli(rest: list[str]) -> int:
                if opts[k] is None]
     if missing:
         print(f"{usage}\nflow-graph: missing {', '.join(missing)}", file=sys.stderr)
-        return 2
-    if opts["graph"] is not None and opts["flow"] is not None:
-        print(f"{usage}\nflow-graph: give one of --graph or --flow", file=sys.stderr)
         return 2
     stamp = (opts["run-inputs"], opts["run-body"])
     if (stamp[0] is None) != (stamp[1] is None):
@@ -506,10 +290,8 @@ def _record_retro_cli(rest: list[str]) -> int:
     try:
         raw = sys.stdin.read() if opts["entry"] == "-" else Path(opts["entry"]).read_text()
         entry = json.loads(raw)
-        graph_path = Path(opts["graph"] or GRAPH).resolve()
         rid = record_retro(entry, opts["outcome"], opts["assessor"], step=opts["step"],
                            sessions=opts["sessions"], observed=opts["observed"],
-                           graph_path=graph_path, root=graph_path.parent.parent,
                            flow_dir=opts["flow"], run_revision=run_revision)
     except (OSError, ValueError, KeyError) as e:
         print(f"flow-graph: {e}", file=sys.stderr)
@@ -1188,170 +970,33 @@ def run_probe(
     }
 
 
-def problems(graph: dict, fs, root: Path = ROOT) -> list[str]:
-
-    out: list[str] = []
-    schemas_dir = root / "flow" / "schemas"
-    schema_path = schemas_dir / "graph.schema.json"
-    step_schema_path = schemas_dir / "step-record.schema.json"
-    try:
-        jsonschema.validate(graph, json.loads(schema_path.read_text()))
-    except jsonschema.ValidationError as e:
-        out.append(f"schema: {e.message}")
-        return out
-    ids = [s["id"] for s in graph["steps"]]
-    states = [s for s in fs.STATES if s != "outside"]
-    if ids != states:
-        out.append(f"steps {ids} are not flow-state's STATES {states}")
-
-    seen_atoms: set[str] = set()
-    for s in graph["steps"]:
-        aid = s["atom_id"]
-        if aid in seen_atoms:
-            out.append(f"duplicate atom_id {aid} on step {s['id']}")
-        seen_atoms.add(aid)
-        if s["prose_ref"]["marker"] != f"step:{s['id']}":
-            out.append(f"step {s['id']} prose_ref.marker is {s['prose_ref']['marker']!r}, expected 'step:{s['id']}'")
-
-    edges, backs = graph["edges"], graph["back_edges"]
-    gate_to = [e["to"] for e in edges if is_noted(e["record"])]
-    if gate_to != list(fs.GATE_STATES):
-        out.append(f"note-recorded edges lead to {gate_to}, not GATE_STATES {list(fs.GATE_STATES)}")
-    for e in edges + backs:
-        rec = e["record"]
-        if bool(e.get("derived")) != (rec is None):
-            out.append(f"edge {e['from']}→{e['to']}: derived={e.get('derived')} with record {rec}")
-        if is_noted(rec):
-            p = fs.parse_note(rec["example"])
-            if p.kind != "gate" or p.state != e["to"]:
-                out.append(f"example {rec['example']!r} is not a {e['to']} gate ({p.kind}: {p.why or p.state})")
-            else:
-                back = fs.is_back_edge(fs.Gate(p.state, p.detail, ""))
-                if back != (e in backs):
-                    out.append(f"example {rec['example']!r}: back-edge marker is {back}")
-    for e in edges:
-        c = e["closes_on"]
-        if ":" in c and not (schemas_dir / f"{c.split(':', 1)[1]}.schema.json").is_file():
-            out.append(f"closes_on {c}: no schema file under flow/schemas")
-        if e["judge"] == "human" and c != "message:gate-question":
-            out.append(f"human edge {e['from']}→{e['to']} closes on {c}")
-        if (e["judge"] == "none") != bool(e.get("derived")):
-            out.append(f"edge {e['from']}→{e['to']}: judge {e['judge']} with derived={e.get('derived')}")
-    human = [(e["from"], e["to"]) for e in edges if e["judge"] == "human"]
-    if human != HUMAN:
-        out.append(f"human-judged edges are {human}, not {HUMAN}")
-    reviewer = [(e["from"], e["to"], e["closes_on"]) for e in edges if e["judge"] == "reviewer"]
-    if reviewer != REVIEWER:
-        out.append(f"reviewer edges are {reviewer}, not {REVIEWER}")
-    out.extend(variant_problems(edges, fs))
-    for name, want in (("direct", DIRECT), ("planned", PLANNED)):
-        got = chain(edges, name)
-        if got != want:
-            out.append(f"{name} path is {got}, not {want}")
-    for b in backs:
-        if b["to"] not in ("scoped", "implementing"):
-            out.append(f"back edge {b['from']}→{b['to']} leads outside scoped and implementing")
-    derived_backs = [(b["from"], b["to"]) for b in backs if b.get("derived")]
-    if derived_backs != [("verified", "implementing")]:
-        out.append(f"derived back edges are {derived_backs}, not [('verified', 'implementing')]")
-
-    if not step_schema_path.is_file():
-        out.append("missing flow/schemas/step-record.schema.json")
-        return out
-    step_schema = json.loads(step_schema_path.read_text())
-
-    marker_cache: dict[str, dict[str, dict]] = {}
-    for s in graph["steps"]:
-        rel_file = s["prose_ref"]["file"]
-        if rel_file not in marker_cache:
-            skill_path = root / rel_file
-            if not skill_path.is_file():
-                out.append(f"step {s['id']} prose_ref.file {rel_file!r} does not exist")
-                marker_cache[rel_file] = {}
-            else:
-                markers, m_errs = scan_step_markers(skill_path.read_text())
-                for err in m_errs:
-                    out.append(f"{rel_file}: {err}")
-                marker_cache[rel_file] = markers
-
-        markers = marker_cache[rel_file]
-        sid = s["id"]
-        if sid not in markers:
-            out.append(f"step {sid}: missing marker block step:{sid} in {rel_file}")
-            continue
-        m_info = markers[sid]
-        if m_info["atom_id"] != s["atom_id"]:
-            out.append(
-                f"step {sid}: marker atom_id {m_info['atom_id']!r} in {rel_file} != graph atom_id {s['atom_id']!r}"
-            )
-        sidecar_path = root / "flow" / "steps" / f"{sid}.json"
-        if not sidecar_path.is_file():
-            out.append(f"step {sid}: missing sidecar flow/steps/{sid}.json")
-            continue
-        sidecar = json.loads(sidecar_path.read_text())
-        out.extend(
-            check_step_sidecar(
-                sidecar,
-                s,
-                m_info["sha256"],
-                contract_sha256(graph, sid),
-                step_schema,
-            )
-        )
-
-    return out
-
-
-def variant_problems(edges: list[dict], fs) -> list[str]:
-    """Edge variants match VARIANTS; each sits on a planned edge, its example is that edge's gate
-    deferring its review, and its obligation names a reviewer edge."""
-    out = []
-    variants = [(e["from"], e["to"], v["id"], v["path"], v["judge"], v["closes_on"])
-                for e in edges for v in e.get("variants", [])]
-    if variants != VARIANTS:
-        out.append(f"edge variants are {variants}, not {VARIANTS}")
-    reviewed = {(e["from"], e["to"], e["closes_on"]) for e in edges if e["judge"] == "reviewer"}
-    for e in edges:
-        for v in e.get("variants", []):
-            where = f"variant {v['id']} of {e['from']}→{e['to']}"
-            if "planned" not in e["paths"]:
-                out.append(f"{where}: the edge is not on the planned path")
-            example = v["record"]["example"] if is_noted(v["record"]) else None
-            p = fs.parse_note(example) if example else None
-            if p is None or p.kind != "gate" or p.state != e["to"] or p.verdict is None or p.verdict.deferred_to is None:
-                out.append(f"{where}: example {example!r} does not defer its review")
-            ob = v["obligation"]
-            if (ob["from"], ob["to"], ob["closes_on"]) not in reviewed:
-                out.append(f"{where}: obligation {ob['from']}→{ob['to']} ({ob['closes_on']}) is not a reviewer edge")
-    return out
-
-
 def render(graph: dict, path: str | None = None) -> str:
     """flow/graph.md: a title line, a provenance line, one Mermaid block. Mermaid has one
     dashed arrow style, so derived and back edges share `-.->` and their labels tell them apart."""
     lines = [
         "# The flow graph",
         "",
-        f"Rendered by `bin/flow-graph render` from `flow/graph.json` (flow `{graph['flow']}`). Do not edit; "
+        f"Rendered by `bin/flow-graph render` from `skills/flow/flow.json` (flow `{graph['flow']}`). Do not edit; "
         "the test suite compares this file with the render.",
         "",
         "```mermaid",
         "flowchart LR",
     ]
-    on_path = chain(graph["edges"], path) if path else None
-    for s in graph["steps"]:
-        if on_path is None or s["id"] in on_path:
+    forward = [e for e in graph["edges"] if not e.get("back") and (path is None or path in e["paths"])]
+    nodes = {e[end] for e in forward for end in ("from", "to")}
+    for s in graph["nodes"]:
+        if path is None or s["id"] in nodes:
             lines.append(f'  {s["id"]}["{s["id"]}"]')
-    for e in graph["edges"]:
-        if path and path not in e["paths"]:
-            continue
-        arrow = "-.->" if e.get("derived") else "-->"
+    for e in forward:
+        arrow = "-.->" if e["record"]["kind"] == "derived" else "-->"
         lines.append(f"  {e['from']} {arrow}|{e['judge']}, {e['closes_on']}| {e['to']}")
         for v in e.get("variants", []) if path in (None, "planned") else ():
             lines.append(f"  {e['from']} {arrow}|{v['path']} {v['id']}: {v['judge']}, {v['closes_on']}| {e['to']}")
     lines.append("  %% back edges")
-    for b in graph["back_edges"]:
-        marker = "derived" if b.get("derived") else re.search(r"(invalidated|reopened)", b["record"]["note"]).group(1)
+    for b in graph["edges"]:
+        if not b.get("back") or (path and path not in b["paths"]):
+            continue
+        marker = "derived" if b["record"]["kind"] == "derived" else b["record"]["write"].split(" — ")[-1].split(":")[0]
         lines.append(f"  {b['from']} -.->|back, {marker}| {b['to']}")
     lines += ["```", ""]
     return "\n".join(lines)
@@ -1546,12 +1191,10 @@ def main(argv: list[str]) -> int:
     if cmd == "record-retro":
         return _record_retro_cli(rest)
     usage = ("flow-graph: usage: flow-graph check|skill|render|refresh-steps|check-receipt|record-retro|run-probe "
-             "[--graph PATH | --flow DIR] [--path direct|planned]")
-    graph_path, flow_dir, path = None, None, None
+             "[--flow DIR] [--path direct|planned]")
+    flow_dir, path = None, None
     while rest:
-        if rest[0] == "--graph" and len(rest) > 1:
-            graph_path, rest = Path(rest[1]), rest[2:]
-        elif rest[0] == "--flow" and len(rest) > 1 and cmd in ("check", "skill", "refresh-steps"):
+        if rest[0] == "--flow" and len(rest) > 1 and cmd in ("check", "skill", "refresh-steps"):
             flow_dir, rest = Path(rest[1]), rest[2:]
         elif rest[0] == "--path" and len(rest) > 1 and rest[1] in ("direct", "planned") and cmd == "render":
             path, rest = rest[1], rest[2:]
@@ -1561,28 +1204,18 @@ def main(argv: list[str]) -> int:
     if cmd not in ("check", "skill", "render", "refresh-steps"):
         print(usage, file=sys.stderr)
         return 2
-    if (graph_path is not None and flow_dir is not None) or (cmd == "skill" and flow_dir is None):
+    if cmd == "skill" and flow_dir is None:
         print(usage, file=sys.stderr)
         return 2
-    if flow_dir is not None:
-        return _flow_dir_cli(cmd, flow_dir)
-    graph_path = graph_path or GRAPH
-
-    if cmd == "refresh-steps":
-        try:
-            refresh_steps(graph_path, root=ROOT)
-        except Exception as e:
-            print(f"flow-graph: {e}", file=sys.stderr)
-            return 1
-        print("ok")
-        return 0
-    graph = json.loads(graph_path.read_text())
     if cmd == "render":
-        sys.stdout.write(render(graph, path))
+        try:
+            manifest, _ = flow_check.load(TASK_FLOW)
+        except flow_check.FlowProblems as error:
+            print("\n".join(error.found), file=sys.stderr)
+            return 1
+        sys.stdout.write(render(manifest, path))
         return 0
-    found = problems(graph, gate_state, root=ROOT)
-    print("\n".join(found) if found else "ok")
-    return 1 if found else 0
+    return _flow_dir_cli(cmd, flow_dir or TASK_FLOW)
 
 
 if __name__ == "__main__":

@@ -104,6 +104,8 @@ def _parts(flow_dir: Path, manifest: dict, profile: Profile | None) -> tuple[str
         for edge in exits:
             rel = edge.get("prose")
             lines.append(_exit_line(edge, titles, profile, shared=rel in shared))
+            if profile and profile.exit_details:
+                lines.extend(profile.exit_details(edge))
             if rel and rel not in shared:
                 blocks.append("\n".join(lines))
                 blocks.append(fragment(rel))

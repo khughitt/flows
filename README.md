@@ -69,7 +69,7 @@ For a registered task, `bin/flow-state <id> --json` derives its state;
 `bin/review-effort compute <original-id>` only
 calculates an arm. `bin/trial-arm <id>` prints the flow routing to follow after tasks start;
 `bin/retros --since 30d` reads recorded retros across registered projects, and
-`bin/flow-graph record-retro` records a curated one on its step's `flow/steps/<id>.json`.
+`bin/flow-graph record-retro` records a curated one on its step's `skills/flow/steps/<id>.json`.
 A reviewer records its own typed review with `bin/review record <id> <file>`; the
 controller records dispositions with `bin/review decide`, and `bin/review show <id>`
 follows each finding to its decision ([review records](docs/flow-machine.md#review-records-and-decisions)).
@@ -88,10 +88,10 @@ and [trials](docs/trials.md) for randomized assignment, census and verdicts.
   and `src/flows/flow_format/`, the flow directory format behind `flow-graph check --flow` and `skill --flow`.
 - `tests/`: tests of the package and its consumers, run with `PYTHONPATH=src`,
   the flow format's tests (`tests/flow_format/`) and the discussion flow's structure and replay tests (fixtures in `tests/fixtures/discuss/`).
-- `flow/`: current note grammar, graph/render, JSON schemas and shared corpora.
+- `flow/`: current note grammar, generated diagram, JSON schemas and shared corpora.
   `flow/discuss/` holds a prospective second example, a science discussion as a flow directory: manifest, prose fragments, rendered skill and step records. Nothing installs it.
 - `evals/`: evaluation case inputs/judges, trial identity and frozen registrations.
-- `skills/flow/`: the operating skill. `skills/pair/`: the two-session pair procedure.
+- `skills/flow/`: the task manifest, bound prose, step records and rendered operating skill. `skills/pair/`: the two-session pair procedure.
   `docs/`: current references and gate guidance.
 - `tools/`: owner-managed vendored check tooling.
 

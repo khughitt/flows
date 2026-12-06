@@ -1,13 +1,30 @@
 {
-  "schema": 2,
-  "flow": "task",
-  "steps": [
+  "schema": 3,
+  "flow": "flow",
+  "profile": "task",
+  "title": "flow",
+  "description": "Use when a project's agent instructions name the flow skill for task work, or when asked to run a task under flow — walks one task through explicit states and gates recorded as notes on the task.",
+  "entry": "captured",
+  "judges": [
+    "model",
+    "human",
+    "reviewer",
+    "none"
+  ],
+  "prose": "flow.md",
+  "render": {
+    "entry_max_bytes": 15000
+  },
+  "nodes": [
     {
       "id": "captured",
       "atom_id": "atom:1b72e4a05c3849128d6f0a23b4c5d600",
+      "title": "captured",
+      "prose": "nodes/captured.md",
       "produces": "scope-brief",
-      "status": ["idea"],
-      "prose_ref": { "file": "skills/flow/SKILL.md", "marker": "step:captured" },
+      "status": [
+        "idea"
+      ],
       "outcome_contract": {
         "intended_outcome": "Triage a captured idea into a scoped task with priority, size, complexity, process, and verification route",
         "produced_artifact": "task record scope brief and metadata (or dropped record when already satisfied elsewhere)",
@@ -15,16 +32,26 @@
         "verification_receipt": "tasks-check-clean+gate:scoped"
       },
       "footprint": {
-        "touches": ["tasks/*"],
-        "needs": ["tasks", "flow-state"]
+        "touches": [
+          "tasks/*"
+        ],
+        "needs": [
+          "tasks",
+          "flow-state"
+        ]
       }
     },
     {
       "id": "scoped",
       "atom_id": "atom:4a91c0e28b1447d09f3c1208e5a7b601",
+      "title": "scoped",
+      "prose": "nodes/scoped.md",
+      "deliver": "on-entry",
       "produces": "spec | worktree",
-      "status": ["todo", "doing"],
-      "prose_ref": { "file": "skills/flow/SKILL.md", "marker": "step:scoped" },
+      "status": [
+        "todo",
+        "doing"
+      ],
       "outcome_contract": {
         "intended_outcome": "Settle human intent, approach, verification route, and delivery boundary before code or plan work",
         "produced_artifact": "docs/specs/<date>-<topic>-design.md (planned) | .worktrees/<id> (direct)",
@@ -32,16 +59,28 @@
         "verification_receipt": "revision:<40-hex>+message:<uuid> (planned) | git-worktree-list+retained-note (direct)"
       },
       "footprint": {
-        "touches": ["docs/specs/*", ".worktrees/*"],
-        "needs": ["tasks", "git", "work-link"]
+        "touches": [
+          "docs/specs/*",
+          ".worktrees/*"
+        ],
+        "needs": [
+          "tasks",
+          "git",
+          "work-link"
+        ]
       }
     },
     {
       "id": "designed",
       "atom_id": "atom:5d83f1b96e254801a74c3109f6b8c702",
+      "title": "designed",
+      "prose": "nodes/designed.md",
+      "deliver": "on-entry",
       "produces": "plan",
-      "status": ["todo", "doing"],
-      "prose_ref": { "file": "skills/flow/planned.md", "marker": "step:designed" },
+      "status": [
+        "todo",
+        "doing"
+      ],
       "outcome_contract": {
         "intended_outcome": "Translate the approved spec into right-sized TDD tasks with explicit interfaces, footprints, closure boundary check, and Review Focus",
         "produced_artifact": "docs/plans/<date>-<topic>-plan.md and scoped step child tasks",
@@ -49,16 +88,27 @@
         "verification_receipt": "revision:<40-hex>+message:<uuid>+tasks-check-clean"
       },
       "footprint": {
-        "touches": ["docs/plans/*", "tasks/*"],
-        "needs": ["tasks", "flow-gate"]
+        "touches": [
+          "docs/plans/*",
+          "tasks/*"
+        ],
+        "needs": [
+          "tasks",
+          "flow-gate"
+        ]
       }
     },
     {
       "id": "planned",
       "atom_id": "atom:6e94a2c07f364912b85d4210a7c9d804",
+      "title": "planned",
+      "prose": "nodes/planned.md",
+      "deliver": "on-entry",
       "produces": "children",
-      "status": ["todo", "doing"],
-      "prose_ref": { "file": "skills/flow/planned.md", "marker": "step:planned" },
+      "status": [
+        "todo",
+        "doing"
+      ],
       "outcome_contract": {
         "intended_outcome": "Initialize or reuse the external plan workspace ledger without clobbering recovery state, run pre-flight scan and baseline tests, and enter the child subflow",
         "produced_artifact": "$WORK_ROOT/<project>/<task-id>/plans/<plan-key>/progress.md and first started child",
@@ -66,16 +116,28 @@
         "verification_receipt": "plan-path-verified+baseline-test-output+derived:implementing"
       },
       "footprint": {
-        "touches": ["$WORK_ROOT/*", ".worktrees/*"],
-        "needs": ["tasks", "flow-state", "pytest"]
+        "touches": [
+          "$WORK_ROOT/*",
+          ".worktrees/*"
+        ],
+        "needs": [
+          "tasks",
+          "flow-state",
+          "pytest"
+        ]
       }
     },
     {
       "id": "implementing",
       "atom_id": "atom:7f05b3d18a474023c96e5321b8daea05",
+      "title": "implementing",
+      "prose": "nodes/implementing.md",
+      "deliver": "on-entry",
       "produces": "covered tree",
-      "status": ["doing", "todo"],
-      "prose_ref": { "file": "skills/flow/SKILL.md", "marker": "step:implementing" },
+      "status": [
+        "doing",
+        "todo"
+      ],
       "outcome_contract": {
         "intended_outcome": "Deliver tested code changes, bounded stochastic probe evidence, and fresh-context review records with dispositions bound to covered tree <f>",
         "produced_artifact": "covered working tree <f>, review-impl-<n>.json records, their review-impl-<n>-decisions-<k>.json sets, and stochastic-receipt",
@@ -83,16 +145,28 @@
         "verification_receipt": "gate:verified-tree:<40-hex>+review-records+decisions+stochastic-receipt"
       },
       "footprint": {
-        "touches": [".worktrees/*", "tasks/*"],
-        "needs": ["git", "pytest", "flow-gate", "flow-graph"]
+        "touches": [
+          ".worktrees/*",
+          "tasks/*"
+        ],
+        "needs": [
+          "git",
+          "pytest",
+          "flow-gate",
+          "flow-graph"
+        ]
       }
     },
     {
       "id": "verified",
       "atom_id": "atom:9c4e10a73b824f198d05e6a12f4c8903",
+      "title": "verified",
+      "prose": "nodes/verified.md",
       "produces": "retro",
-      "status": ["doing", "todo"],
-      "prose_ref": { "file": "skills/flow/SKILL.md", "marker": "step:verified" },
+      "status": [
+        "doing",
+        "todo"
+      ],
       "outcome_contract": {
         "intended_outcome": "Record a step-tagged strategy retro and close the task with covered tree <f> matching index and HEAD",
         "produced_artifact": "retro note, landing commit at tree <f>, and closed task record",
@@ -100,16 +174,26 @@
         "verification_receipt": "retro-note+tasks-done+fingerprint-head-equals-f"
       },
       "footprint": {
-        "touches": [".worktrees/*", "tasks/*"],
-        "needs": ["git", "tasks", "flow-state"]
+        "touches": [
+          ".worktrees/*",
+          "tasks/*"
+        ],
+        "needs": [
+          "git",
+          "tasks",
+          "flow-state"
+        ]
       }
     },
     {
       "id": "closed",
       "atom_id": "atom:ae16c4e29b584134da7f6432c9ebfb06",
+      "title": "closed",
+      "prose": "nodes/closed.md",
       "produces": null,
-      "status": ["done"],
-      "prose_ref": { "file": "skills/flow/SKILL.md", "marker": "step:closed" },
+      "status": [
+        "done"
+      ],
       "outcome_contract": {
         "intended_outcome": "Preserve rulings and deferred minors, checkpoint retained items, and integrate or report the closed branch cleanly",
         "produced_artifact": "merged branch or unmerged branch disclosure and released worktree record",
@@ -117,32 +201,50 @@
         "verification_receipt": "tasks-show-done+retained-checkpoint-clean"
       },
       "footprint": {
-        "touches": ["tasks/*", ".worktrees/*"],
-        "needs": ["git", "tasks"]
+        "touches": [
+          "tasks/*",
+          ".worktrees/*"
+        ],
+        "needs": [
+          "git",
+          "tasks"
+        ]
       }
     }
   ],
   "edges": [
     {
+      "id": "captured-to-scoped",
       "from": "captured",
       "to": "scoped",
-      "paths": ["direct", "planned"],
+      "paths": [
+        "direct",
+        "planned"
+      ],
       "artifact": "scope brief in the body",
       "check": "tasks check clean; p, size, complexity, process set",
       "judge": "model",
       "closes_on": "artifact",
-      "record": { "note": "gate: scoped — <evidence>", "example": "gate: scoped — adopted" }
+      "record": {
+        "kind": "log",
+        "write": "gate: scoped — <evidence>",
+        "example": "gate: scoped — adopted"
+      }
     },
     {
+      "id": "scoped-to-designed",
       "from": "scoped",
       "to": "designed",
-      "paths": ["planned"],
+      "paths": [
+        "planned"
+      ],
       "artifact": "design spec at the spec path",
-      "check": "file exists; no placeholders",
+      "check": "spec exists without placeholders; the builder check is recorded",
       "judge": "human",
       "closes_on": "message:gate-question",
       "record": {
-        "note": "gate: designed <ref> — revision: …; message: …; surface: …; round: spec <n>",
+        "kind": "log",
+        "write": "gate: designed <ref> — revision: …; message: …; surface: …; round: spec <n>",
         "example": "gate: designed docs/specs/x.md — revision: 0123456789abcdef0123456789abcdef01234567; message: 6f1d2c3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f; surface: phone; round: spec 1"
       },
       "loop": {
@@ -155,15 +257,19 @@
       }
     },
     {
+      "id": "designed-to-planned",
       "from": "designed",
       "to": "planned",
-      "paths": ["planned"],
+      "paths": [
+        "planned"
+      ],
       "artifact": "plan with ### Task N: headings; one child per heading",
-      "check": "tasks check clean",
+      "check": "the plan reviewer read the frozen plan; tasks check is clean",
       "judge": "human",
       "closes_on": "message:gate-question",
       "record": {
-        "note": "gate: planned <ref> — revision: …; message: …; surface: …; round: plan <n>",
+        "kind": "log",
+        "write": "gate: planned <ref> — revision: …; message: …; surface: …; round: plan <n>",
         "example": "gate: planned docs/plans/x.md — revision: 0123456789abcdef0123456789abcdef01234567; message: 6f1d2c3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f; surface: cli; round: plan 1"
       },
       "loop": {
@@ -177,29 +283,44 @@
       "stochastic": {
         "mechanism": "generative_specialization",
         "target": "review_focus_failure_modes",
-        "default_budget": { "k": 5, "metered_cost_usd": 0 }
+        "default_budget": {
+          "k": 5,
+          "metered_cost_usd": 0
+        }
       }
     },
     {
+      "id": "scoped-to-implementing",
       "from": "scoped",
       "to": "implementing",
-      "paths": ["direct"],
+      "paths": [
+        "direct"
+      ],
       "artifact": "task worktree",
       "check": "git worktree list shows it",
       "judge": "model",
       "closes_on": "artifact",
-      "record": { "note": "gate: implementing <worktree>", "example": "gate: implementing .worktrees/x" }
+      "record": {
+        "kind": "log",
+        "write": "gate: implementing <worktree>",
+        "example": "gate: implementing .worktrees/x"
+      }
     },
     {
+      "id": "planned-to-implementing",
       "from": "planned",
       "to": "implementing",
-      "paths": ["planned"],
-      "derived": true,
+      "paths": [
+        "planned"
+      ],
       "artifact": "a child left scoped",
       "check": "flow-state derives it",
       "judge": "none",
       "closes_on": "children",
-      "record": null,
+      "record": {
+        "kind": "derived",
+        "from": "a step child leaving scoped"
+      },
       "subflow": {
         "kind": "per_child",
         "entry": "scoped",
@@ -209,15 +330,20 @@
       }
     },
     {
+      "id": "implementing-to-verified",
       "from": "implementing",
       "to": "verified",
-      "paths": ["direct", "planned"],
+      "paths": [
+        "direct",
+        "planned"
+      ],
       "artifact": "verification output; typed review records with decisions on every finding; the covered tree",
-      "check": "commands ran against tree <f>; new tests seen to fail; live stores run over",
+      "check": "commands ran against tree <f>; each new test failed against a targeted break; checks name the real store swept and the probe when applicable",
       "judge": "reviewer",
       "closes_on": "document:review-record",
       "record": {
-        "note": "gate: verified tree:<f> — checks: …; review: …; reviewer: …",
+        "kind": "log",
+        "write": "gate: verified tree:<f> — checks: …; review: …; reviewer: …",
         "example": "gate: verified tree:0123456789abcdef0123456789abcdef01234567 — checks: just test 40 passed; review: none; reviewer: codex/gpt-6.1-sol"
       },
       "loop": {
@@ -231,7 +357,10 @@
       "stochastic": {
         "mechanism": "randomized_sample",
         "target": "adversarial_mutation_or_live_corpus_probe",
-        "default_budget": { "k": 3, "metered_cost_usd": 0 }
+        "default_budget": {
+          "k": 3,
+          "metered_cost_usd": 0
+        }
       },
       "variants": [
         {
@@ -242,49 +371,96 @@
           "judge": "model",
           "closes_on": "artifact",
           "record": {
-            "note": "gate: verified tree:<f> — checks: …; review: deferred to <parent-id>; reviewer: none",
+            "kind": "log",
+            "write": "gate: verified tree:<f> — checks: …; review: deferred to <parent-id>; reviewer: none",
             "example": "gate: verified tree:0123456789abcdef0123456789abcdef01234567 — checks: just test-one tests 12 passed; review: deferred to flows-0a0b0c; reviewer: none"
           },
-          "obligation": { "kind": "parent_review", "from": "implementing", "to": "verified", "closes_on": "document:review-record" }
+          "obligation": {
+            "kind": "parent_review",
+            "from": "implementing",
+            "to": "verified",
+            "closes_on": "document:review-record"
+          }
         }
       ]
     },
     {
+      "id": "verified-to-closed",
       "from": "verified",
       "to": "closed",
-      "paths": ["direct", "planned"],
+      "paths": [
+        "direct",
+        "planned"
+      ],
       "artifact": "retro; the landing commit",
       "check": "tasks check clean; covered tree still <f>",
       "judge": "model",
       "closes_on": "artifact",
-      "record": { "command": "tasks done" }
-    }
-  ],
-  "back_edges": [
+      "record": {
+        "kind": "log",
+        "write": "tasks done"
+      }
+    },
     {
+      "id": "implementing-to-scoped",
       "from": "implementing",
       "to": "scoped",
       "record": {
-        "note": "gate: scoped — invalidated: <why>",
+        "kind": "log",
+        "write": "gate: scoped — invalidated: <why>",
         "example": "gate: scoped — invalidated: the spec left the store unsettled"
       },
-      "why": "the implementation exposed a decision the spec did not settle, or direct work outgrew its scope"
+      "why": "the implementation exposed a decision the spec did not settle, or direct work outgrew its scope",
+      "back": true,
+      "paths": [
+        "direct",
+        "planned"
+      ],
+      "artifact": "the decision or scope the implementation invalidated",
+      "check": "identify the earlier gate that no longer holds",
+      "judge": "model",
+      "closes_on": "artifact",
+      "prose": "edges/implementing-to-scoped.md"
     },
     {
+      "id": "verified-to-implementing",
       "from": "verified",
       "to": "implementing",
-      "record": null,
-      "derived": true,
-      "why": "the covered tree no longer matches the verified gate"
+      "record": {
+        "kind": "derived",
+        "from": "the current covered tree differing from the fingerprint in the verified gate"
+      },
+      "why": "the covered tree no longer matches the verified gate",
+      "back": true,
+      "paths": [
+        "direct",
+        "planned"
+      ],
+      "artifact": "the changed covered tree",
+      "check": "compare the current fingerprint with the verified gate",
+      "judge": "none",
+      "closes_on": "artifact"
     },
     {
+      "id": "closed-to-implementing",
       "from": "closed",
       "to": "implementing",
       "record": {
-        "note": "gate: implementing — reopened: <why>",
+        "kind": "log",
+        "write": "gate: implementing — reopened: <why>",
         "example": "gate: implementing — reopened: commit abc1234 landed tree:0123456789abcdef0123456789abcdef01234567, verified tree:76543210fedcba9876543210fedcba9876543210"
       },
-      "why": "the landing commit did not land what was verified"
+      "why": "the landing commit did not land what was verified",
+      "back": true,
+      "paths": [
+        "direct",
+        "planned"
+      ],
+      "artifact": "the failed commit or mismatched landing tree",
+      "check": "check the commit failure or compare fingerprint --head with the verified fingerprint",
+      "judge": "model",
+      "closes_on": "artifact",
+      "prose": "edges/closed-to-implementing.md"
     }
   ]
 }

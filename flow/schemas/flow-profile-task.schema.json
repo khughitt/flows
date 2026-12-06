@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Fields the task profile adds to the core flow manifest (docs/flow-format.md)",
+  "$defs": {
+    "node": {
+      "required": ["atom_id", "status"],
+      "properties": {"status": {"type": "array", "minItems": 1, "items": {"enum": ["idea", "todo", "doing", "done"]}}}
+    },
+    "edge": {
+      "required": ["paths", "closes_on"],
+      "properties": {
+        "paths": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["direct", "planned"]}},
+        "closes_on": {
+          "type": "string",
+          "pattern": "^(artifact|children|message:[a-z-]+|document:[a-z-]+)(?![\\n\\r])$"
+        },
+        "loop": {
+          "type": "object",
+          "required": ["kind", "round_kind", "max_reviews", "max_fix_passes", "round_record", "cap_exhausted_action"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"const": "corrective_review"},
+            "round_kind": {"enum": ["spec", "plan", "impl"]},
+            "max_reviews": {"const": 6},
+            "max_fix_passes": {"const": 5},
+            "round_record": {"$ref": "#/$defs/line"},
+            "cap_exhausted_action": {"const": "park:decision"}
+          }
+        },
+        "subflow": {
+          "type": "object",
+          "required": ["kind", "entry", "exit", "path", "workspace"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"const": "per_child"},
+            "entry": {"type": "string", "pattern": "^[a-z]+(?![\\n\\r])$"},
+            "exit": {"type": "string", "pattern": "^[a-z]+(?![\\n\\r])$"},
+            "path": {"enum": ["direct", "planned"]},
+            "workspace": {"$ref": "#/$defs/line"}
+          }
+        },
+        "stochastic": {
+          "type": "object",
+          "required": ["mechanism", "target", "default_budget"],
+          "additionalProperties": false,
+          "properties": {
+            "mechanism": {"enum": ["randomized_sample", "generative_specialization", "model_routing"]},
+            "target": {"$ref": "#/$defs/line"},
+            "default_budget": {
+              "type": "object",
+              "required": ["k", "metered_cost_usd"],
+              "additionalProperties": false,
+              "properties": {
+                "k": {"type": "integer", "minimum": 1},
+                "metered_cost_usd": {"type": "number", "minimum": 0}
+              }
+            }
+          }
+        },
+        "variants": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["id", "path", "artifact", "check", "judge", "closes_on", "record", "obligation"],
+            "additionalProperties": false,
+            "properties": {
+              "id": {"type": "string", "pattern": "^[a-z]+(-[a-z]+)*(?![\\n\\r])$"},
+              "path": {"enum": ["planned-step"]},
+              "artifact": {"$ref": "#/$defs/line"},
+              "check": {"$ref": "#/$defs/line"},
+              "judge": {"enum": ["model", "human", "reviewer", "none"]},
+              "closes_on": {"$ref": "#/$defs/edge/properties/closes_on"},
+              "record": {"$ref": "#/$defs/record-log"},
+              "obligation": {
+                "type": "object",
+                "required": ["kind", "from", "to", "closes_on"],
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {"const": "parent_review"},
+                  "from": {"$ref": "#/$defs/id"},
+                  "to": {"$ref": "#/$defs/id"},
+                  "closes_on": {"$ref": "#/$defs/edge/properties/closes_on"}
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

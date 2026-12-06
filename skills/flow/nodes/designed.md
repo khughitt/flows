@@ -1,0 +1,24 @@
+### Authoring the implementation plan (`designed → planned`)
+
+- **Structure and contracts:** Write the plan at `docs/plans/YYYY-MM-DD-<topic>-plan.md` with `Goal`, `Architecture`, `Tech Stack`, `Spec` (path, commit, sha256), `Global Constraints`, `Review Focus` (top 5 uncovered failure modes pinned to tasks), and `### Task N:` headings. Each `### Task N:` carries `Files`, `Interfaces` (`Consumes`/`Produces`), `Footprint` (`Touches`/`Needs`), `Outcome Contract` (`intended_outcome`, `produced_artifact`, `expected_effect`, `verification_receipt`), and bite-sized TDD steps (`Write failing test -> Verify fail -> Implement -> Verify pass -> Commit`). Never use file-count caps or file-operation atomicity as task boundaries, and avoid full-program code transcripts.
+- **Closure Boundary Check and Residual Scope Accounting:** Ensure the delivery task can close on repository/records checks and fresh-context review without holding a worktree open across an unbounded phone/service/trial wait. Split live external qualification or global host/skill activation into separate dependent tasks (`tasks add` + `tasks dep`) and include a **Residual Scope Accounting** table placing every spec slice into `delivered_here`, `transferred_to_open_task`, `deferred_by_ruling`, or `dropped_by_user`.
+- **Plan Reviewer and step children:** Run a fresh-context Plan Reviewer subagent on the frozen plan revision (`review: plan round 1`). Read **Planned parent and children** in `nodes/planned.md` for the required fields and scope brief, then file one scoped child per `### Task N:` (`tasks add ... --parent <id> --plan <plan> --step "Task N: <title>" --process direct` + `gate: scoped — step of <parent> plan`). Pass the full heading text to `--step` with the Markdown heading markers omitted. Run `tasks check` and require it clean once the children are filed. Then link `tasks edit <id> --plan ...` and post `flow-gate ask <id> planned --artifact <plan>` with a 1-line execution-mode recommendation (subagent-driven vs. inline).
+
+### Plan Reviewer Subagent Prompt
+
+```text
+You are reviewing a frozen implementation plan against its approved design specification.
+Read the spec at <SPEC_PATH> (<SPEC_REV>) and the plan at <PLAN_PATH> (<PLAN_REV>).
+
+Write your full report to <REPORT_PATH> and check:
+1. Spec Coverage & Residual Scope Accounting: Every spec requirement is either implemented in a task or accounted for in the Closure Boundary Check / Residual Scope Accounting table.
+2. Right-Sized Tasks & TDD Steps: Each `### Task N:` has `Files`, `Interfaces`, `Footprint` (`Touches`/`Needs`), `Outcome Contract`, and `RED -> GREEN` verification steps without placeholder text.
+3. Interface & Hash Consistency: Function signatures, schema fields, regexes, and canonical JSON digests agree across tasks and match the spec.
+4. Review Focus: The plan's `Review Focus` names concrete failure modes and pins each to a test in an owning task.
+5. Beyond the text: Probe each rule against the code it lands in, including neighbouring files the plan does not list, and check that each phase is failure-atomic (a failure partway leaves a state the next run can recover from).
+
+End with `Verdict: accept` or `Verdict: revise` and finding counts (`important <n>, minor <m>` or `none`).
+```
+
+Use **Human gates through the inbox** in `nodes/scoped.md` to post the plan
+question and take the answer.

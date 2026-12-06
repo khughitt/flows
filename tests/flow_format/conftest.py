@@ -1,11 +1,11 @@
-"""Fixtures for the flow format's tests: a rendered sample flow and a copy of the discussion example."""
+"""Fixtures for the flow format's tests: a rendered sample and copies of the shipped flow directories."""
 
 import shutil
 from pathlib import Path
 
 import pytest
 
-from flow_samples import DISCUSS, build_sample
+from flow_samples import DISCUSS, ROOT, build_sample
 
 
 @pytest.fixture
@@ -18,3 +18,9 @@ def sample(tmp_path) -> Path:
 def discuss(tmp_path) -> Path:
     """The committed discussion flow directory (profile `discussion`), copied."""
     return Path(shutil.copytree(DISCUSS, tmp_path / "discuss"))
+
+
+@pytest.fixture
+def task_flow(tmp_path) -> Path:
+    """The committed task flow directory, copied for mutation."""
+    return shutil.copytree(ROOT / "skills" / "flow", tmp_path / "flow")

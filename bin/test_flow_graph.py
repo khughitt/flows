@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
@@ -15,6 +16,9 @@ from pathlib import Path
 
 import pytest
 
+from flows import gate_state
+from flows.flow_format import check, directory, manifest, step_records
+
 pytestmark = pytest.mark.usefixtures("isolated_process_env")
 
 SCRIPT = Path(__file__).with_name("flow-graph")
@@ -23,21 +27,35 @@ spec = importlib.util.spec_from_loader("flow_graph", loader)
 fg = importlib.util.module_from_spec(spec)
 sys.modules["flow_graph"] = fg
 loader.exec_module(fg)
-FS = fg.gate_state
 ROOT = Path(__file__).resolve().parents[1]
-GRAPH = json.loads((ROOT / "flow" / "graph.json").read_text())
-# The native flow: a core read for every task and a planned reference.
-CORE_SKILL = "skills/flow/SKILL.md"
-PLANNED_SKILL = "skills/flow/planned.md"
-PLANNED_STEPS = {"designed", "planned"}
+TASK_FLOW = ROOT / "skills" / "flow"
 
 
-def test_committed_graph_checks_clean():
-    assert fg.problems(GRAPH, FS) == []
+@pytest.fixture
+def graph():
+    return manifest.read(TASK_FLOW)
 
 
-def test_graph_md_equals_render():
-    assert (ROOT / "flow" / "graph.md").read_text() == fg.render(GRAPH)
+@pytest.fixture
+def task_flow(tmp_path):
+    """A private copy of the installed task skill for checks and retro writes."""
+    return shutil.copytree(TASK_FLOW, tmp_path / "skills" / "flow")
+
+
+def write_manifest(flow_dir, graph):
+    (flow_dir / "flow.json").write_text(json.dumps(graph, ensure_ascii=False))
+
+
+def test_committed_graph_checks_clean(isolated_process_env):
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "check", "--flow", "skills/flow"],
+        cwd=ROOT, env=isolated_process_env, text=True, capture_output=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_graph_md_equals_render(graph):
+    assert (ROOT / "flow" / "graph.md").read_text() == fg.render(graph)
 
 
 def edge(g, frm, to):
@@ -53,7 +71,7 @@ def mutate_remove_a_path_edge(g):
 
 
 def mutate_retarget_back_edge(g):
-    g["back_edges"][0]["to"] = "designed"
+    edge(g, "implementing", "scoped")["to"] = "designed"
 
 
 def mutate_second_reviewer_edge(g):
@@ -71,33 +89,36 @@ def mutate_example_parses_as_another_state(g):
     (mutate_second_reviewer_edge, "reviewer edges are"),
     (mutate_example_parses_as_another_state, "is not a designed gate"),
 ])
-def test_check_rejects_each_mutation(mutate, expect):
-    g = copy.deepcopy(GRAPH)
-    mutate(g)
-    found = fg.problems(g, FS)
+def test_check_rejects_each_mutation(task_flow, graph, mutate, expect):
+    mutate(graph)
+    write_manifest(task_flow, graph)
+    found = check.problems(task_flow)
     assert any(expect in p for p in found), found
 
 
-def test_check_rejects_a_record_that_disagrees_with_derived():
-    g = copy.deepcopy(GRAPH)
-    edge(g, "planned", "implementing")["record"] = {"note": "x", "example": "gate: implementing w"}
-    assert any("derived=True with record" in p for p in fg.problems(g, FS))
+def test_check_rejects_a_record_that_disagrees_with_derived(task_flow, graph):
+    edge(graph, "planned", "implementing")["record"] = {
+        "kind": "log", "write": "gate: implementing <worktree>", "example": "gate: implementing w",
+    }
+    write_manifest(task_flow, graph)
+    found = check.problems(task_flow)
+    assert any("judge none with record kind 'log'" in p for p in found), found
 
 
-def test_check_rejects_an_unknown_contract():
-    g = copy.deepcopy(GRAPH)
-    edge(g, "scoped", "designed")["closes_on"] = "message:nope"
-    assert any("no schema file" in p for p in fg.problems(g, FS))
+def test_check_rejects_an_unknown_contract(task_flow, graph):
+    edge(graph, "scoped", "designed")["closes_on"] = "message:nope"
+    write_manifest(task_flow, graph)
+    assert any("no schema file" in p for p in check.problems(task_flow))
 
 
-def test_check_reports_schema_violations():
-    g = copy.deepcopy(GRAPH)
-    g["steps"][0]["status"] = ["sideways"]
-    assert any(p.startswith("schema:") for p in fg.problems(g, FS))
+def test_check_reports_schema_violations(task_flow, graph):
+    graph["nodes"][0]["status"] = ["sideways"]
+    write_manifest(task_flow, graph)
+    assert any(p.startswith("schema:") for p in check.problems(task_flow))
 
 
-def test_render_filters_by_path():
-    direct = fg.render(GRAPH, path="direct")
+def test_render_filters_by_path(graph):
+    direct = fg.render(graph, path="direct")
     assert "designed" not in direct.split("flowchart", 1)[1].split("%% back edges")[0]
     assert "scoped -->|model, artifact| implementing" in direct
 
@@ -108,15 +129,15 @@ def child_variant(g):
     return edge(g, "implementing", "verified")["variants"][0]
 
 
-def test_the_review_edge_carries_the_planned_child_variant_and_keeps_its_reviewer():
-    review = edge(GRAPH, "implementing", "verified")
+def test_the_review_edge_carries_the_planned_child_variant_and_keeps_its_reviewer(graph):
+    review = edge(graph, "implementing", "verified")
     assert (review["judge"], review["closes_on"]) == ("reviewer", "document:review-record")
     variant, = review["variants"]
     assert (variant["id"], variant["path"], variant["judge"], variant["closes_on"]) == (
         "deferred-review", "planned-step", "model", "artifact")
     assert variant["obligation"] == {"kind": "parent_review", "from": "implementing", "to": "verified",
                                      "closes_on": "document:review-record"}
-    parsed = FS.parse_note(variant["record"]["example"])
+    parsed = gate_state.parse_note(variant["record"]["example"])
     assert parsed.state == "verified" and parsed.verdict.deferred_to and parsed.verdict.reviewer == "none"
 
 
@@ -142,151 +163,102 @@ def mutate_child_variant_passes_its_obligation_nowhere(g):
     (mutate_child_variant_example_claims_a_review, "does not defer its review"),
     (mutate_child_variant_passes_its_obligation_nowhere, "obligation implementing→closed"),
 ])
-def test_check_rejects_each_child_variant_mutation(mutate, expect):
-    g = copy.deepcopy(GRAPH)
-    mutate(g)
-    found = fg.problems(g, FS)
+def test_check_rejects_each_child_variant_mutation(task_flow, graph, mutate, expect):
+    mutate(graph)
+    write_manifest(task_flow, graph)
+    found = check.problems(task_flow)
     assert any(expect in p for p in found), found
 
 
-def test_render_shows_the_child_variant_on_the_planned_path_only():
+def test_render_shows_the_child_variant_on_the_planned_path_only(graph):
     line = "implementing -->|planned-step deferred-review: model, artifact| verified"
-    assert line in fg.render(GRAPH, path="planned")
-    assert line not in fg.render(GRAPH, path="direct")
+    assert line in fg.render(graph, path="planned")
+    assert line not in fg.render(graph, path="direct")
 
 
-def test_cli_check_and_render(tmp_path):
-    r = subprocess.run([sys.executable, str(SCRIPT), "check"], cwd=ROOT, text=True, capture_output=True)
+def test_cli_check_and_render(task_flow, graph, isolated_process_env):
+    r = subprocess.run([sys.executable, str(SCRIPT), "check"], cwd=ROOT, env=isolated_process_env)
     assert (r.returncode, r.stdout.strip()) == (0, "ok"), r.stderr
-    bad = tmp_path / "graph.json"
-    g = copy.deepcopy(GRAPH)
-    mutate_human_judge_to_model(g)
-    bad.write_text(json.dumps(g))
-    r = subprocess.run([sys.executable, str(SCRIPT), "check", "--graph", str(bad)], cwd=ROOT, text=True, capture_output=True)
+    mutate_human_judge_to_model(graph)
+    write_manifest(task_flow, graph)
+    r = subprocess.run([sys.executable, str(SCRIPT), "check", "--flow", str(task_flow)], cwd=ROOT, env=isolated_process_env)
     assert r.returncode == 1 and "human-judged edges are" in r.stdout
-    r = subprocess.run([sys.executable, str(SCRIPT), "render"], cwd=ROOT, text=True, capture_output=True)
-    assert r.stdout == (ROOT / "flow" / "graph.md").read_text()
-    r = subprocess.run([sys.executable, str(SCRIPT), "bogus"], cwd=ROOT, text=True, capture_output=True)
+    r = subprocess.run([sys.executable, str(SCRIPT), "render"], cwd=ROOT, env=isolated_process_env)
+    assert r.returncode == 0 and r.stdout == (ROOT / "flow" / "graph.md").read_text()
+    r = subprocess.run([sys.executable, str(SCRIPT), "bogus"], cwd=ROOT, env=isolated_process_env)
     assert r.returncode == 2
 
 
-def test_scan_step_markers_and_contract_sha256_literals():
-    # Positive test with literal single-prefix marker independent of implementation regex
-    sample = (
-        "<!-- step:scoped atom:4a91c0e28b1447d09f3c1208e5a7b601 begin -->\n"
-        "Scoped step body.\n"
-        "<!-- step:scoped atom:4a91c0e28b1447d09f3c1208e5a7b601 end -->\n"
+def test_step_contract_hash_keeps_unicode_and_includes_back_edges():
+    sample = {
+        "nodes": [{"id": "scoped", "produces": "spec | worktree"}],
+        "edges": [
+            {"from": "scoped", "to": "designed", "record": {"kind": "log", "write": "gate: designed — revision: …"}},
+            {"from": "scoped", "to": "captured", "back": True, "why": "scoped → captured"},
+        ],
+    }
+    canonical = (
+        '{"edges":[{"from":"scoped","record":{"kind":"log","write":"gate: designed — revision: …"},"to":"designed"},'
+        '{"back":true,"from":"scoped","to":"captured","why":"scoped → captured"}],'
+        '"node":{"id":"scoped","produces":"spec | worktree"}}'
     )
-    markers, errs = fg.scan_step_markers(sample)
-    assert errs == []
-    assert markers == {
-        "scoped": {
-            "atom_id": "atom:4a91c0e28b1447d09f3c1208e5a7b601",
-            "text": "Scoped step body.\n",
-            "sha256": "44a2c55c23215397a074f5c00f97de9dad3e6276e78f725ee856b38e9f11ea95",
-        }
-    }
-
-    # Doubled atom:atom: prefix must be rejected as a malformed marker
-    doubled = sample.replace("atom:4a91c0", "atom:atom:4a91c0")
-    _, errs_doubled = fg.scan_step_markers(doubled)
-    assert any("marker" in e for e in errs_doubled)
-
-    # Independently computed digest for non-ASCII payload (em-dash, ellipsis, arrow) under ensure_ascii=False
-    non_ascii_graph = {
-        "steps": [{"id": "scoped", "produces": "spec | worktree"}],
-        "edges": [{"from": "scoped", "to": "designed", "note": "gate: designed <ref> — revision: …"}],
-        "back_edges": [{"from": "scoped", "to": "captured", "why": "scoped → captured"}],
-    }
-    got_hash = fg.contract_sha256(non_ascii_graph, "scoped")
-    assert got_hash == "03d349d4659a16c8ca881be1e82e3c08d9bf11b10d6970d4449e955f3fa4cb52"
-    assert got_hash != "12e73ff41a046b7390e1a00f07671ab221e65baeb4cb08e9e752544a4c60955d"
+    assert step_records.contract_sha256(sample, "scoped") == hashlib.sha256(canonical.encode()).hexdigest()
 
 
-def test_committed_graph_is_schema_v2_and_sidecars_match():
-    assert GRAPH["schema"] == 2
-    for s in GRAPH["steps"]:
-        file = PLANNED_SKILL if s["id"] in PLANNED_STEPS else CORE_SKILL
-        assert s["prose_ref"] == {"file": file, "marker": f"step:{s['id']}"}
-        sidecar_path = ROOT / "flow" / "steps" / f"{s['id']}.json"
-        assert sidecar_path.is_file()
-        sidecar = json.loads(sidecar_path.read_text())
-        assert sidecar["id"] == s["atom_id"]
-        assert sidecar["step_id"] == s["id"]
-        assert sidecar["revisions"][-1]["contract_sha256"] == fg.contract_sha256(GRAPH, s["id"])
+def test_committed_task_step_records_match_fragment_and_contract(graph):
+    assert (graph["schema"], graph["profile"]) == (3, "task")
+    for node in graph["nodes"]:
+        record = sidecar(TASK_FLOW, node["id"])
+        assert (record["id"], record["step_id"]) == (node["atom_id"], node["id"])
+        active = record["revisions"][-1]
+        assert active["contract_sha256"] == step_records.contract_sha256(graph, node["id"])
+        assert active["prose_sha256"] == hashlib.sha256((TASK_FLOW / node["prose"]).read_bytes()).hexdigest()
 
 
-def test_check_rejects_marker_and_sidecar_mismatches(tmp_path):
-    # Copy repo fixture subset into tmp_path
-    for rel in (
-        "flow/schemas/graph.schema.json",
-        "flow/schemas/step-record.schema.json",
-        "flow/schemas/gate-question.schema.json",
-        "flow/schemas/review-record.schema.json",
-        "flow/graph.json",
-        CORE_SKILL,
-        PLANNED_SKILL,
-    ):
-        dst = tmp_path / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.write_text((ROOT / rel).read_text())
-    (tmp_path / "flow" / "steps").mkdir(parents=True, exist_ok=True)
-    for p in (ROOT / "flow" / "steps").glob("*.json"):
-        (tmp_path / "flow" / "steps" / p.name).write_text(p.read_text())
-    g = json.loads((tmp_path / "flow" / "graph.json").read_text())
-    assert fg.problems(g, FS, root=tmp_path) == []
+def test_check_rejects_duplicate_atom_ids(task_flow, graph):
+    graph["nodes"][1]["atom_id"] = graph["nodes"][0]["atom_id"]
+    write_manifest(task_flow, graph)
+    assert any("duplicate atom_id" in p for p in check.problems(task_flow))
 
-    # 1. Duplicate atom_id across steps
-    g_dup = copy.deepcopy(g)
-    g_dup["steps"][1]["atom_id"] = g_dup["steps"][0]["atom_id"]
-    assert any("duplicate atom_id" in p for p in fg.problems(g_dup, FS, root=tmp_path))
 
-    # 2. Bind an event in captured.json to the exact initial (prose_sha256, contract_sha256) pair,
-    # then edit prose inside step:captured: check fails until refresh_steps appends a new revision
-    cap_path = tmp_path / "flow" / "steps" / "captured.json"
-    cap_before = json.loads(cap_path.read_text())
-    old_rev = copy.deepcopy(cap_before["revisions"][-1])
-    cap_before["events"][0]["subject"]["prose_sha256"] = old_rev["prose_sha256"]
-    cap_before["events"][0]["subject"]["contract_sha256"] = old_rev["contract_sha256"]
-    cap_path.write_text(json.dumps(cap_before))
-    assert fg.problems(g, FS, root=tmp_path) == []
+def test_fragment_refresh_preserves_event_and_records_new_revision(task_flow, tmp_path):
+    path = task_flow / "steps" / "captured.json"
+    before = sidecar(task_flow, "captured")
+    old = before["revisions"][-1]
+    subject = before["events"][0]["subject"]
+    subject.update(prose_sha256=old["prose_sha256"], contract_sha256=old["contract_sha256"])
+    path.write_text(json.dumps(before))
+    assert check.problems(task_flow) == []
 
-    skill = tmp_path / "skills" / "flow" / "SKILL.md"
-    orig_skill = skill.read_text()
-    skill.write_text(orig_skill.replace("One task, a few states", "Changed prose inside marker"))
-    assert any("prose_sha256" in p for p in fg.problems(g, FS, root=tmp_path))
+    prose = task_flow / "nodes" / "captured.md"
+    prose.write_text(prose.read_text() + "\nA new capture rule.\n")
+    assert any("prose_sha256" in p for p in check.problems(task_flow))
+    assert check.refresh_steps(task_flow, tmp_path) == ["captured"]
+    after = sidecar(task_flow, "captured")
+    assert after["revisions"][:-1] == before["revisions"]
+    assert after["events"] == before["events"]
+    assert after["revisions"][-1]["prose_sha256"] != old["prose_sha256"]
+    assert after["revisions"][-1]["inputs_sha256"] == directory.inputs_sha256(task_flow)
+    assert check.refresh_steps(task_flow, tmp_path) == []
+    check.write_skill(task_flow)
+    assert check.problems(task_flow) == []
 
-    # 3. refresh_steps appends a new active revision, preserves old_rev and historical event subject,
-    # restores clean check, and is idempotent when called again without changes
-    fg.refresh_steps(tmp_path / "flow" / "graph.json", root=tmp_path)
-    assert fg.problems(g, FS, root=tmp_path) == []
-    cap_after = json.loads(cap_path.read_text())
-    assert len(cap_after["revisions"]) == len(cap_before["revisions"]) + 1
-    assert cap_after["revisions"][:-1] == cap_before["revisions"]
-    assert cap_after["revisions"][-2] == old_rev
-    assert cap_after["revisions"][-1]["prose_sha256"] != old_rev["prose_sha256"]
+    skill = task_flow / "SKILL.md"
+    skill.write_text(skill.read_text() + "\nInstructions outside the manifest.\n")
+    assert any("edited after rendering" in p for p in check.problems(task_flow))
 
-    assert cap_after["events"][0]["subject"]["prose_sha256"] == old_rev["prose_sha256"]
-    assert cap_after["events"][0]["subject"]["contract_sha256"] == old_rev["contract_sha256"]
-    fg.refresh_steps(tmp_path / "flow" / "graph.json", root=tmp_path)
-    assert len(json.loads(cap_path.read_text())["revisions"]) == len(cap_after["revisions"])
 
-    # 4. Unclosed single-prefix marker in SKILL.md fails check
-    skill.write_text(orig_skill + "\n<!-- step:scoped atom:4a91c0e28b1447d09f3c1208e5a7b601 begin -->\n")
-    assert any("marker" in p for p in fg.problems(g, FS, root=tmp_path))
-    skill.write_text(orig_skill)
-    cap_path.write_text(json.dumps(cap_before))
+def test_check_rejects_dangling_sidecar_references(task_flow):
+    path = task_flow / "steps" / "verified.json"
+    record = sidecar(task_flow, "verified")
+    record["purpose"]["sources"].append("src:missing-source")
+    path.write_text(json.dumps(record))
+    assert any("src:missing-source" in p for p in check.problems(task_flow))
 
-    # 5. Dangling source reference or non-retained subject hash in sidecar fails check
-    sc_path = tmp_path / "flow" / "steps" / "verified.json"
-    sc = json.loads(sc_path.read_text())
-    sc["purpose"]["sources"].append("src:missing-source")
-    sc_path.write_text(json.dumps(sc))
-    assert any("src:missing-source" in p for p in fg.problems(g, FS, root=tmp_path))
-    sc["purpose"]["sources"].pop()
-    sc["events"][0]["subject"]["prose_sha256"] = "f" * 64
-    sc_path.write_text(json.dumps(sc))
-    assert any("non-retained" in p or "subject" in p for p in fg.problems(g, FS, root=tmp_path))
+    record["purpose"]["sources"].pop()
+    record["events"][0]["subject"]["prose_sha256"] = "f" * 64
+    path.write_text(json.dumps(record))
+    assert any("non-retained revision" in p for p in check.problems(task_flow))
 
 
 EXAMPLE_RECEIPT = {
@@ -421,46 +393,60 @@ def test_stochastic_receipt_enforces_outcome_triage_and_dispositions():
     assert fg.check_stochastic_receipt(to_doc) == []
 
 
-def test_skill_contains_embedded_templates():
-    core, core_errs = fg.scan_step_markers((ROOT / CORE_SKILL).read_text())
-    planned, planned_errs = fg.scan_step_markers((ROOT / PLANNED_SKILL).read_text())
-    assert core_errs == [] and planned_errs == []
-    assert set(core) == {"captured", "scoped", "implementing", "verified", "closed"}
-    assert set(planned) == PLANNED_STEPS
-    assert "### Builder Check Subagent Prompt" in planned["designed"]["text"]
-    assert "### Plan Reviewer Subagent Prompt" in planned["designed"]["text"]
-    assert "Closure Boundary Check" in planned["designed"]["text"]
-    assert "Residual Scope Accounting" in planned["designed"]["text"]
-    assert "### Implementer Subagent Prompt" in planned["planned"]["text"]
-    assert "### Single-Subagent Batching Prompt" in planned["planned"]["text"]
-    assert 'flow-state check <id> "$n"' in core["captured"]["text"]
-    assert "`--dry-run`" in planned["designed"]["text"]
-    assert "invalidated: <why>" in planned["planned"]["text"]
+def instructions_at_nodes(graph):
+    """Read each rendered section and the fragment it tells the session to open."""
+    skill = (TASK_FLOW / "SKILL.md").read_text()
+    sections = re.split(r"^## \d+\. ", skill, flags=re.MULTILINE)[1:]
+    assert len(sections) == len(graph["nodes"])
+    instructions = {}
+    for node, section in zip(graph["nodes"], sections):
+        assert section.startswith(node["title"] + "\n")
+        if node.get("deliver") == "on-entry":
+            assert f"On entering this node, read `{node['prose']}`." in section
+            section += (TASK_FLOW / node["prose"]).read_text()
+        instructions[node["id"]] = section
+    return instructions
+
+
+def test_skill_contains_embedded_templates(graph):
+    instructions = instructions_at_nodes(graph)
+    assert "### Builder Check Subagent Prompt" in instructions["scoped"]
+    assert "### Plan Reviewer Subagent Prompt" in instructions["designed"]
+    assert "Closure Boundary Check" in instructions["designed"]
+    assert "Residual Scope Accounting" in instructions["designed"]
+    filing = instructions["designed"].split("file one scoped child", 1)[0]
+    assert "Planned parent and children" in filing and "`nodes/planned.md`" in filing
+    assert "### Implementer Subagent Prompt" in instructions["planned"]
+    assert "### Single-Subagent Batching Prompt" in instructions["planned"]
+    entry = (TASK_FLOW / "SKILL.md").read_text()
+    assert 'flow-state check <id> "$n"' in entry
+    assert "`--dry-run`" in instructions["scoped"]
+    assert "invalidated: <why>" in instructions["planned"]
     runbook = (ROOT / "docs" / "runbooks" / "tracked-gate.md").read_text()
     assert 'flow-state" check "$id" "$note"' in runbook
     assert "Look for `scoped`" in runbook
-    # The deferral reads the parent's recorded plan base, never a supplied ref
-    assert "--defer-review" in planned["planned"]["text"] and "--defer-review" in core["verified"]["text"]
-    assert "--defer-review --base" not in planned["planned"]["text"] + core["verified"]["text"]
-    assert 'n="plan base: $(git -C .worktrees/<id> rev-parse HEAD) <full-base-ref>"' in planned["designed"]["text"]
-    assert "tasks edit <id> --spec <path>" in planned["designed"]["text"]
-    # The reviewer reads the covered tree, not the committed range
-    assert "git diff <BASE_SHA> <TREE_F> --" in core["verified"]["text"]
-    assert "git diff <PREV_REVIEWED_TREE> <TREE_F> --" in core["verified"]["text"]
-    assert "### Fresh-Context Code Reviewer Prompt" in core["verified"]["text"]
-    assert "Python" in core["verified"]["text"]
-    assert "ast_if_guard_disable_v1" in core["verified"]["text"]
-    assert "Non-Python changes use targeted manual breaks" in core["verified"]["text"]
-    assert "(1 killed, 1 equivalent_or_redundant, pool e4c321dc)" in core["verified"]["text"]
-    assert "retro: [<step>]" in core["closed"]["text"]
-    # The core is read for every task: it stays under 15 KB (amendment flows-e1607f §2.3)
-    assert len((ROOT / CORE_SKILL).read_bytes()) < 15_000
+    # The deferral reads the parent's recorded plan base, never a supplied ref.
+    for node in ("planned", "implementing"):
+        assert "--defer-review" in instructions[node]
+        assert "--defer-review --base" not in instructions[node]
+    assert 'n="plan base: $(git -C .worktrees/<id> rev-parse HEAD) <full-base-ref>"' in instructions["scoped"]
+    assert "tasks edit <id> --spec <path>" in instructions["scoped"]
+    # The reviewer reads the covered tree, not the committed range.
+    review = instructions["implementing"]
+    assert "git diff <BASE_SHA> <TREE_F> --" in review
+    assert "git diff <PREV_REVIEWED_TREE> <TREE_F> --" in review
+    assert "### Fresh-Context Code Reviewer Prompt" in review
+    assert "Python" in review
+    assert "ast_if_guard_disable_v1" in review
+    assert "Non-Python changes use targeted manual breaks" in review
+    assert "(1 killed, 1 equivalent_or_redundant, pool e4c321dc)" in review
+    assert "retro: [<step>]" in instructions["verified"]
+    assert len(entry.encode()) <= graph["render"]["entry_max_bytes"]
 
 
-def test_planned_execution_uses_the_lore_workspace_procedure():
-    """Supported planned execution names lore's workspace scripts at their steps instead of
-    an inline copy of the setup script (lore tools/test_plan_workspace.py tests the scripts)."""
-    text = fg.scan_step_markers((ROOT / PLANNED_SKILL).read_text())[0]["planned"]["text"]
+def test_planned_execution_uses_the_lore_workspace_procedure(graph):
+    """The planned node names the workspace scripts at the points a session uses them."""
+    text = instructions_at_nodes(graph)["planned"]
     assert "Execution workspaces (active placement)" in text
     init = text.index('"$LORE_ROOT/bin/plan-workspace-init" "$WORKSPACE" "$PLAN"')
     start = text.index('"$LORE_ROOT/bin/plan-task-start" "$WORKSPACE" "$PLAN" "$N"')
@@ -1114,17 +1100,6 @@ def test_enumerate_and_run_probe_fail_on_invalid_git_base_instead_of_widening_sc
 SELF_REPORT = "self-report only; session transcript not yet cross-checked"
 
 
-def copy_step_fixture(root: Path) -> Path:
-    """The graph, schemas, native skill and sidecars, copied so a write stays in root."""
-    rels = ["flow/graph.json", CORE_SKILL, PLANNED_SKILL]
-    rels += [str(p.relative_to(ROOT)) for d in ("flow/schemas", "flow/steps") for p in (ROOT / d).glob("*.json")]
-    for rel in rels:
-        dst = root / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.write_text((ROOT / rel).read_text())
-    return root / "flow" / "graph.json"
-
-
 def retro_entry(text="[verified] seeded guard mutations before review — caught an untested branch",
                 task="ai-000001", at="2026-11-06T12:00:00Z"):
     """One entry as `retros --json` emits it."""
@@ -1132,20 +1107,19 @@ def retro_entry(text="[verified] seeded guard mutations before review — caught
             "title": "T", "text": text, "step": None}
 
 
-def sidecar(root: Path, step: str) -> dict:
-    return json.loads((root / "flow" / "steps" / f"{step}.json").read_text())
+def sidecar(flow_dir: Path, step: str) -> dict:
+    return json.loads((flow_dir / "steps" / f"{step}.json").read_text())
 
 
 NOW = "2026-11-08T01:00:00Z"
 
 
-def test_record_retro_helped_self_report_appends_an_observation_assessment(tmp_path):
-    graph_path = copy_step_fixture(tmp_path)
-    before = sidecar(tmp_path, "verified")
+def test_record_retro_helped_self_report_appends_an_observation_assessment(task_flow):
+    before = sidecar(task_flow, "verified")
     entry = retro_entry()
     rid = fg.record_retro(entry, "helped", "claude-code/claude-opus-5-5",
-                          graph_path=graph_path, root=tmp_path, now=NOW)
-    after = sidecar(tmp_path, "verified")
+                          flow_dir=task_flow, now=NOW)
+    after = sidecar(task_flow, "verified")
     assert after["incidents"] == before["incidents"]
     assert after["assessments"][:-1] == before["assessments"]
     asmt = after["assessments"][-1]
@@ -1156,23 +1130,23 @@ def test_record_retro_helped_self_report_appends_an_observation_assessment(tmp_p
     assert asmt["assessor"] == {"label": "claude-code/claude-opus-5-5", "session": None}
     assert asmt["recorded_at"] == NOW
     assert SELF_REPORT in asmt["limitations"]
+    assert "the retro note does not record which step revision was in effect" in asmt["limitations"]
     (case,) = asmt["result"]["cases"]
     assert (case["executed_at"], case["intervention"]) == (entry["at"], entry["text"])
     (src_id,) = asmt["evidence"]
     src = next(s for s in after["sources"] if s["id"] == src_id)
     assert src["locator"]["kind"] == "git" and "ai-000001" in src["locator"]["reference"]
-    assert src["sha256"] == fg.hashlib.sha256(entry["text"].encode()).hexdigest()
-    assert fg.problems(json.loads(graph_path.read_text()), FS, root=tmp_path) == []
+    assert src["sha256"] == hashlib.sha256(entry["text"].encode()).hexdigest()
+    assert check.problems(task_flow) == []
 
 
-def test_record_retro_hurt_with_a_session_appends_a_verified_incident(tmp_path):
-    graph_path = copy_step_fixture(tmp_path)
-    before = sidecar(tmp_path, "closed")
+def test_record_retro_hurt_with_a_session_appends_a_verified_incident(task_flow):
+    before = sidecar(task_flow, "closed")
     entry = retro_entry("[closed] committed before the index check — a half-staged file landed")
     rid = fg.record_retro(entry, "hurt", "codex/gpt-6", sessions=["claude-code:abc123"],
                           observed="the transcript shows the commit before fingerprint --index",
-                          graph_path=graph_path, root=tmp_path, now=NOW)
-    after = sidecar(tmp_path, "closed")
+                          flow_dir=task_flow, now=NOW)
+    after = sidecar(task_flow, "closed")
     assert after["assessments"] == before["assessments"]
     inc = after["incidents"][-1]
     assert inc["id"] == rid and rid.startswith("inc:retro-ai-000001-")
@@ -1180,84 +1154,78 @@ def test_record_retro_hurt_with_a_session_appends_a_verified_incident(tmp_path):
     assert inc["rationale"] == "the transcript shows the commit before fingerprint --index"
     kinds = {next(s for s in after["sources"] if s["id"] == e)["locator"]["kind"] for e in inc["evidence"]}
     assert kinds == {"git", "session"}
-    assert fg.problems(json.loads(graph_path.read_text()), FS, root=tmp_path) == []
+    assert check.problems(task_flow) == []
 
 
-def test_record_retro_session_verified_assessment_drops_the_self_report_limit(tmp_path):
-    graph_path = copy_step_fixture(tmp_path)
+def test_record_retro_session_verified_assessment_drops_the_self_report_limit(task_flow):
     fg.record_retro(retro_entry(), "helped", "a", sessions=["claude-code:abc123"],
-                    observed="one clean review round followed", graph_path=graph_path,
-                    root=tmp_path, now=NOW)
-    asmt = sidecar(tmp_path, "verified")["assessments"][-1]
+                    observed="one clean review round followed", flow_dir=task_flow,
+                    now=NOW)
+    asmt = sidecar(task_flow, "verified")["assessments"][-1]
     assert SELF_REPORT not in asmt["limitations"]
     assert asmt["result"]["cases"][0]["observations"] == "one clean review round followed"
     assert asmt["context"]["harness"]["name"] == "claude-code"
 
 
-def test_record_retro_refuses_and_leaves_the_sidecar_unchanged(tmp_path):
-    graph_path = copy_step_fixture(tmp_path)
-    path = tmp_path / "flow" / "steps" / "verified.json"
-    fg.record_retro(retro_entry(), "helped", "a", graph_path=graph_path, root=tmp_path, now=NOW)
+def test_record_retro_refuses_and_leaves_the_sidecar_unchanged(task_flow):
+    path = task_flow / "steps" / "verified.json"
+    fg.record_retro(retro_entry(), "helped", "a", flow_dir=task_flow, now=NOW)
     recorded = path.read_text()
     refusals = [
         (dict(retro_entry()), {}, "already recorded"),
         (retro_entry("no tag here"), {}, "no [<step>] tag"),
-        (retro_entry("[bogus] unknown step"), {}, "not a step"),
+        (retro_entry("[bogus] unknown step"), {}, "not a node"),
         (retro_entry("[verified] other"), {"step": "closed"}, "tagged [verified]"),
         (retro_entry("[verified] other"), {"sessions": ["claude-code:x"]}, "--session and --observed"),
         (retro_entry("[verified] other"), {"observed": "saw it"}, "--session and --observed"),
     ]
     for entry, kwargs, expect in refusals:
         with pytest.raises(ValueError, match=re.escape(expect)):
-            fg.record_retro(entry, "helped", "a", graph_path=graph_path, root=tmp_path, now=NOW, **kwargs)
+            fg.record_retro(entry, "helped", "a", flow_dir=task_flow, now=NOW, **kwargs)
         assert path.read_text() == recorded
     with pytest.raises(ValueError, match="outcome"):
-        fg.record_retro(retro_entry("[verified] x"), "meh", "a", graph_path=graph_path, root=tmp_path, now=NOW)
+        fg.record_retro(retro_entry("[verified] x"), "meh", "a", flow_dir=task_flow, now=NOW)
 
 
-def test_record_retro_attributes_an_untagged_retro_by_step(tmp_path):
-    graph_path = copy_step_fixture(tmp_path)
+def test_record_retro_attributes_an_untagged_retro_by_step(task_flow):
     rid = fg.record_retro(retro_entry("probes before review caught a branch"), "helped", "a",
-                          step="verified", graph_path=graph_path, root=tmp_path, now=NOW)
-    assert sidecar(tmp_path, "verified")["assessments"][-1]["id"] == rid
+                          step="verified", flow_dir=task_flow, now=NOW)
+    assert sidecar(task_flow, "verified")["assessments"][-1]["id"] == rid
 
 
-def test_record_retro_refuses_a_sidecar_that_already_fails_check(tmp_path):
-    graph_path = copy_step_fixture(tmp_path)
-    skill = tmp_path / "skills" / "flow" / "SKILL.md"
-    skill.write_text(skill.read_text().replace("One task, a few states", "Changed prose inside marker"))
-    path = tmp_path / "flow" / "steps" / "captured.json"
+def test_record_retro_refuses_a_sidecar_that_already_fails_check(task_flow):
+    fragment = task_flow / "nodes" / "captured.md"
+    fragment.write_text(fragment.read_text() + "\nA changed capture rule.\n")
+    path = task_flow / "steps" / "captured.json"
     before = path.read_text()
     with pytest.raises(ValueError, match="prose_sha256"):
-        fg.record_retro(retro_entry("[captured] x"), "helped", "a", graph_path=graph_path,
-                        root=tmp_path, now=NOW)
+        fg.record_retro(retro_entry("[captured] x"), "helped", "a", flow_dir=task_flow,
+                        now=NOW)
     assert path.read_text() == before
 
 
-def test_cli_record_retro(tmp_path):
-    graph_path = copy_step_fixture(tmp_path)
+def test_cli_record_retro(task_flow, tmp_path, isolated_process_env):
     entry_path = tmp_path / "entry.json"
     entry_path.write_text(json.dumps(retro_entry()))
-    args = [sys.executable, str(SCRIPT), "record-retro", "--graph", str(graph_path),
+    args = [sys.executable, str(SCRIPT), "record-retro", "--flow", str(task_flow),
             "--entry", str(entry_path), "--helped", "--assessor", "a"]
-    r = subprocess.run(args, cwd=tmp_path)
+    r = subprocess.run(args, cwd=tmp_path, env=isolated_process_env)
     assert r.returncode == 0, r.stderr
     assert r.stdout.strip().startswith("asmt:retro-ai-000001-")
-    assert sidecar(tmp_path, "verified")["assessments"][-1]["id"] == r.stdout.strip()
-    r = subprocess.run(args, cwd=tmp_path)
+    assert sidecar(task_flow, "verified")["assessments"][-1]["id"] == r.stdout.strip()
+    r = subprocess.run(args, cwd=tmp_path, env=isolated_process_env)
     assert r.returncode == 1 and "already recorded" in r.stderr
     for bad in (["--entry", str(entry_path), "--assessor", "a"],
                 ["--entry", str(entry_path), "--helped", "--hurt", "--assessor", "a"],
                 ["--entry", str(entry_path), "--helped"],
                 ["--helped", "--assessor", "a"]):
-        r = subprocess.run([sys.executable, str(SCRIPT), "record-retro", "--graph", str(graph_path), *bad],
-                           cwd=tmp_path)
+        r = subprocess.run([sys.executable, str(SCRIPT), "record-retro", "--flow", str(task_flow), *bad],
+                           cwd=tmp_path, env=isolated_process_env)
         assert r.returncode == 2, bad
 
 
-def test_record_retro_refuses_unverified_hurt_bad_sessions_and_malformed_entries(tmp_path):
-    graph_path = copy_step_fixture(tmp_path)
-    steps = {p.name: p.read_text() for p in (tmp_path / "flow" / "steps").glob("*.json")}
+def test_record_retro_refuses_unverified_hurt_bad_sessions_and_malformed_entries(task_flow):
+    steps = {p.name: p.read_text() for p in (task_flow / "steps").glob("*.json")}
     ok = retro_entry("[closed] committed early — a half-staged file landed")
     cases = [
         (ok, "hurt", {}, "--hurt needs --session and --observed"),
@@ -1269,81 +1237,75 @@ def test_record_retro_refuses_unverified_hurt_bad_sessions_and_malformed_entries
     ]
     for entry, outcome, kwargs, expect in cases:
         with pytest.raises(ValueError, match=re.escape(expect)):
-            fg.record_retro(entry, outcome, "a", graph_path=graph_path, root=tmp_path, now=NOW, **kwargs)
-    assert {p.name: p.read_text() for p in (tmp_path / "flow" / "steps").glob("*.json")} == steps
+            fg.record_retro(entry, outcome, "a", flow_dir=task_flow, now=NOW, **kwargs)
+    assert {p.name: p.read_text() for p in (task_flow / "steps").glob("*.json")} == steps
 
 
-def test_record_retro_refuses_an_untagged_retro_already_recorded_on_another_step(tmp_path):
-    graph_path = copy_step_fixture(tmp_path)
+def test_record_retro_refuses_an_untagged_retro_already_recorded_on_another_step(task_flow):
     entry = retro_entry("probes before review caught a branch")
-    fg.record_retro(entry, "helped", "a", step="verified", graph_path=graph_path, root=tmp_path, now=NOW)
-    closed = (tmp_path / "flow" / "steps" / "closed.json").read_text()
+    fg.record_retro(entry, "helped", "a", step="verified", flow_dir=task_flow, now=NOW)
+    closed = (task_flow / "steps" / "closed.json").read_text()
     with pytest.raises(ValueError, match="already recorded on verified.json"):
-        fg.record_retro(entry, "helped", "a", step="closed", graph_path=graph_path, root=tmp_path, now=NOW)
-    assert (tmp_path / "flow" / "steps" / "closed.json").read_text() == closed
+        fg.record_retro(entry, "helped", "a", step="closed", flow_dir=task_flow, now=NOW)
+    assert (task_flow / "steps" / "closed.json").read_text() == closed
 
 
-def test_record_retro_shares_one_session_source_and_names_no_harness_across_harnesses(tmp_path):
-    graph_path = copy_step_fixture(tmp_path)
+def test_record_retro_shares_one_session_source_and_names_no_harness_across_harnesses(task_flow):
     fg.record_retro(retro_entry(at="2026-11-06T12:00:00Z"), "helped", "a", sessions=["claude-code:s1"],
-                    observed="saw one", graph_path=graph_path, root=tmp_path, now=NOW)
+                    observed="saw one", flow_dir=task_flow, now=NOW)
     fg.record_retro(retro_entry(at="2026-11-06T13:00:00Z"), "helped", "a",
                     sessions=["claude-code:s1", "codex:t2"], observed="saw two",
-                    graph_path=graph_path, root=tmp_path, now=NOW)
-    after = sidecar(tmp_path, "verified")
+                    flow_dir=task_flow, now=NOW)
+    after = sidecar(task_flow, "verified")
     assert [s["id"] for s in after["sources"]].count("src:session-claude-code:s1") == 1
     harness = after["assessments"][-1]["context"]["harness"]
     assert harness["name"] is None and "more than one harness" in harness["reason"]
 
 
-def test_cli_record_retro_reads_the_entry_from_stdin(tmp_path):
-    graph_path = copy_step_fixture(tmp_path)
-    r = subprocess.run([sys.executable, str(SCRIPT), "record-retro", "--graph", str(graph_path),
+def test_cli_record_retro_reads_the_entry_from_stdin(task_flow, tmp_path, isolated_process_env):
+    r = subprocess.run([sys.executable, str(SCRIPT), "record-retro", "--flow", str(task_flow),
                         "--entry", "-", "--helped", "--assessor", "a"],
-                       cwd=tmp_path, stdin=None, input=json.dumps(retro_entry()))
+                       cwd=tmp_path, env=isolated_process_env, input=json.dumps(retro_entry()))
     assert r.returncode == 0, r.stderr
-    assert sidecar(tmp_path, "verified")["assessments"][-1]["id"] == r.stdout.strip()
+    assert sidecar(task_flow, "verified")["assessments"][-1]["id"] == r.stdout.strip()
 
 
-def test_record_retro_refuses_a_record_that_would_fail_check_or_a_conflicting_source(tmp_path):
-    graph_path = copy_step_fixture(tmp_path)
-    path = tmp_path / "flow" / "steps" / "verified.json"
+def test_record_retro_refuses_a_record_that_would_fail_check_or_a_conflicting_source(task_flow):
+    path = task_flow / "steps" / "verified.json"
     before = path.read_text()
     with pytest.raises(ValueError, match="recorded sidecar would fail check"):
-        fg.record_retro(retro_entry(), "helped", "", graph_path=graph_path, root=tmp_path, now=NOW)
+        fg.record_retro(retro_entry(), "helped", "", flow_dir=task_flow, now=NOW)
     assert path.read_text() == before
-    fg.record_retro(retro_entry(), "helped", "a", graph_path=graph_path, root=tmp_path, now=NOW)
+    fg.record_retro(retro_entry(), "helped", "a", flow_dir=task_flow, now=NOW)
     doc = json.loads(path.read_text())
     doc["assessments"].pop()  # the source stays behind, naming the original project
     path.write_text(json.dumps(doc))
     left = path.read_text()
     with pytest.raises(ValueError, match="names a different locator"):
         fg.record_retro({**retro_entry(), "project": "other"}, "helped", "a",
-                        graph_path=graph_path, root=tmp_path, now=NOW)
+                        flow_dir=task_flow, now=NOW)
     assert path.read_text() == left
 
 
-def test_record_retro_keeps_the_sidecar_mode_and_refuses_a_newline_in_a_session_key(tmp_path):
-    graph_path = copy_step_fixture(tmp_path)
-    path = tmp_path / "flow" / "steps" / "verified.json"
+def test_record_retro_keeps_the_sidecar_mode_and_refuses_a_newline_in_a_session_key(task_flow):
+    path = task_flow / "steps" / "verified.json"
     path.chmod(0o644)
-    fg.record_retro(retro_entry(), "helped", "a", graph_path=graph_path, root=tmp_path, now=NOW)
+    fg.record_retro(retro_entry(), "helped", "a", flow_dir=task_flow, now=NOW)
     assert path.stat().st_mode & 0o777 == 0o644
     with pytest.raises(ValueError, match=re.escape("<harness>:<id>")):
         fg.record_retro(retro_entry("[verified] other"), "helped", "a", sessions=["codex:t2\n"],
-                        observed="saw", graph_path=graph_path, root=tmp_path, now=NOW)
+                        observed="saw", flow_dir=task_flow, now=NOW)
 
 
-def test_record_retro_removes_its_temp_file_when_the_write_fails(tmp_path, monkeypatch):
-    graph_path = copy_step_fixture(tmp_path)
-    before = sorted(p.name for p in (tmp_path / "flow" / "steps").iterdir())
+def test_record_retro_removes_its_temp_file_when_the_write_fails(task_flow, monkeypatch):
+    before = sorted(p.name for p in (task_flow / "steps").iterdir())
 
     def fail(*_args):
         raise OSError("disk full")
     monkeypatch.setattr(fg.os, "replace", fail)
     with pytest.raises(OSError, match="disk full"):
-        fg.record_retro(retro_entry(), "helped", "a", graph_path=graph_path, root=tmp_path, now=NOW)
-    assert sorted(p.name for p in (tmp_path / "flow" / "steps").iterdir()) == before
+        fg.record_retro(retro_entry(), "helped", "a", flow_dir=task_flow, now=NOW)
+    assert sorted(p.name for p in (task_flow / "steps").iterdir()) == before
 
 
 def test_run_probe_selects_from_the_covered_tree_not_only_the_committed_range(tmp_path):

@@ -33,7 +33,7 @@ def test_no_schema_pattern_lets_a_trailing_newline_through():
             for inner in value:
                 yield from patterns(inner)
 
-    for name in ("flow.schema.json", "flow-profile-discussion.schema.json"):
+    for name in ("flow.schema.json", "flow-profile-discussion.schema.json", "flow-profile-task.schema.json"):
         found = list(patterns(json.loads((manifest_module.SCHEMAS / name).read_text())))
         assert found and all(p.endswith("(?![\\n\\r])$") for p in found), name
 
@@ -155,8 +155,8 @@ def test_judge_and_record_problems_are_named(sample, mutate, expected):
 
 
 def test_an_unknown_profile_is_refused(sample):
-    change(sample, lambda m: m.update({"profile": "task"}))
-    assert check.problems(sample) == ["profile 'task' is not one flows ships (discussion)"]
+    change(sample, lambda m: m.update({"profile": "unshipped"}))
+    assert check.problems(sample) == ["profile 'unshipped' is not one flows ships (discussion, task)"]
 
 
 def test_a_profile_adds_fields_the_core_refuses(sample, discuss):
@@ -225,7 +225,7 @@ CORE_BREAKS = {
 }
 
 
-@pytest.mark.parametrize("which", ["sample", "discuss"])
+@pytest.mark.parametrize("which", ["sample", "discuss", "task_flow"])
 @pytest.mark.parametrize("name", list(CORE_BREAKS))
 def test_a_core_rule_fails_with_and_without_a_profile(request, which, name):
     flow_dir = request.getfixturevalue(which)

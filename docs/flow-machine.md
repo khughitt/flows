@@ -1,7 +1,7 @@
 # The task flow
 
 Type: protocol, data model; document types 1. This describes task-state derivation,
-the currently unversioned gate exchange, graph schema 2, and gate-question, review-record, review-decisions, step-record and stochastic-receipt schema 1. Gate-note
+the currently unversioned gate exchange, flow format 3, and gate-question, review-record, review-decisions, step-record and stochastic-receipt schema 1. Gate-note
 text is currently unversioned; its [grammar](../flow/gate-notes.md) is separate.
 
 See [gate operation](runbooks/typed-gate-live.md), [outcomes](outcomes.md) and
@@ -149,54 +149,25 @@ A signing/environment failure can be retried while covered content still matches
 
 ## Graph record
 
-[graph.json](../flow/graph.json) uses [graph.schema.json](../flow/schemas/graph.schema.json),
-and per-step provenance sidecars (`flow/steps/<id>.json`) use [step-record.schema.json](../flow/schemas/step-record.schema.json).
-Objects reject unknown properties; these fields are required unless marked optional.
+The [task manifest](../skills/flow/flow.json) describes the states and transitions
+under the [task profile](flow-format.md#the-task-profile). Each node has its own
+fragment and [step record](../flow/schemas/step-record.schema.json). Forward and back
+edges share one ordered collection. The rendered [flow skill](../skills/flow/SKILL.md)
+starts with the shared rules and shows the exits at each state, including the
+direct and planned paths and the planned child's deferred-review route. Follow its
+fragment references when preparing the corresponding gate.
 
-| Record / field | Meaning and allowed value |
-| --- | --- |
-| graph.schema | 2 |
-| graph.flow | Nonempty flow name; the shipped graph is task |
-| graph.steps | Nonempty ordered step array |
-| graph.edges / back_edges | Forward and back-edge arrays |
-| step.id / atom_id | Lowercase state id; unique `atom:<32 hex>` identity matching `flow/steps/<id>.json` |
-| step.produces / status | Produced artifact description or null; nonempty array of idea, todo, doing, done |
-| step.prose_ref | `{file, marker}` pointing to paired `<!-- step:<id> atom:<32 hex> begin/end -->` comments |
-| step.outcome_contract | `{intended_outcome, produced_artifact, expected_effect, verification_receipt}` |
-| step.footprint | `{touches, needs}` string arrays for conflict scanning and capability checks |
-| edge.from / to / paths | Source/destination step ids; nonempty unique subset of direct, planned |
-| edge.artifact / check / judge | Evidence description, mechanical check, and model, human, reviewer, or none |
-| edge.closes_on | artifact, children, message:<name>, document:<name>; names use lowercase letters/hyphens |
-| edge.record / derived | null (when `derived: true`), `{note, example}`, or `{command}` |
-| edge.loop / subflow / stochastic | Optional bounded `corrective_review` loop, `per_child` subflow, or `stochastic` policy |
-| edge.variants | Optional `{id, path, artifact, check, judge, closes_on, record, obligation}` list: another way to close the edge on one path (`planned-step`), whose `obligation` (`parent_review`) names the reviewer edge that carries the review it defers |
-| backEdge.from / to / record / why | Source/destination step ids, record or null (`derived: true`), and nonempty reason |
+`bin/flow-graph check` checks the task directory, its rendered entry and step
+records. It compares the manifest with flow-state's states, gate order and
+note grammar. The direct and planned chains, human gates, implementation review,
+deferred-review obligation and derived transitions are checked together.
+`bin/flow-graph render` prints the diagram in [flow/graph.md](../flow/graph.md).
 
-`bin/flow-graph check` requires the direct/planned chains, note gate order, valid
-example notes/back markers, the design/plan human edges and implementation-review
-edge, the one edge variant (implementing → verified, `deferred-review` on `planned-step`,
-judged by the model, its example a verified gate deferring its review, its obligation the
-implementation-review edge), corresponding schema files, the sole derived back edge verified → implementing,
-unique `atom_id`s, paired step markers in `prose_ref.file`, and active-revision
-`prose_sha256` / `contract_sha256` agreement in `flow/steps/<id>.json`.
-Each step's `prose_ref.file` names its own file, so step blocks may live in more than one.
+`bin/flow-graph refresh-steps` appends active revisions under `skills/flow/steps/`.
+Each new revision identifies the node fragment, contract and flow inputs.
+After editing the manifest or prose, refresh the records and regenerate the entry
+with `bin/flow-graph skill --flow skills/flow`.
 
-The native flow uses two files under `skills/flow/`. `SKILL.md` is
-the core read for every task: the `captured`, `scoped`, `implementing`, `verified` and
-`closed` blocks (rules, state and gate tables, stage, worktree entry, where the record
-lives, the review procedure, the stochastic probe and the closing sequence), kept under
-15 KB and citing the global instructions rather than restating them.
-`planned.md` is read from `scoped → designed` on planned work: the
-`designed` and `planned` blocks (the spec and Builder Check, inbox human gates, the plan
-and Plan Reviewer, planned children and the deferred-review route, execution setup, and
-the implementer and batching prompts). Procedural weight in both follows the project
-stage: experimental and pre-release work takes one implementation review with at most
-one scoped re-review after a covered change, step children closing on the
-deferred-review route and an optional plan ledger; supported work, and each flow-trial
-unit through its `read_on`, keeps up to six reviews per gate, a fresh review per child
-and the ledger. Tests follow the invoking checkout's `.tt.toml` at every stage.
-
-`bin/flow-graph refresh-steps` appends new active revision hashes to `flow/steps/*.json`,
 `bin/flow-graph run-probe` executes a bounded `sha256_ranking_v1` Python AST guard-mutation
 probe and writes a receipt outside the covered tree. It selects Python guards from regular-file
 blobs in the covered tree, comparing paths and lines with the covered portion of
@@ -221,31 +192,27 @@ the cross-checked transcript as a session source, and `--observed` becomes the c
 observations or the incident's rationale. `--helped` appends an `effectiveness` assessment
 with `result.mode: "observation"`, limited as a self-report when no session was given;
 `--hurt` appends an incident and requires a session, since incidents carry no limitations.
-The subject names no revision: a retro does not record which step revision was in effect.
-With `--flow <dir>` it records on a flow directory's step record instead and can name the
-revision the judged session read ([flow format](flow-format.md#step-records-and-assessments));
-the run-revision flags are refused without `--flow`.
+By default it writes to the task flow. Use `--flow <dir>` to select another
+flow with step records. Supply the run's observed host revision or both stamp digests
+when available. Without that evidence the subject leaves its revision unknown.
+See [step records and assessments](flow-format.md#step-records-and-assessments).
 It refuses, writing nothing, a malformed entry, a session key without its harness, an
 untagged retro without `--step`, a step the tag and `--step` disagree on or the graph lacks,
 a retro already recorded on any step, a source id already on the sidecar with another
-locator, and a sidecar that fails check before or after the append. Unlike `check` and
-`refresh-steps`, it resolves sidecars beside `--graph` (`<root>/flow/graph.json`). One
-curator records at a time; concurrent runs on one sidecar can lose a record.
-Render output is generated; tests compare it with `flow/graph.md`.
+locator, and a sidecar that fails check before or after the append. One curator records at a time. Concurrent runs on one sidecar can lose a record.
 
 ### Prospective discussion flow
 
 [flow/discuss/](../flow/discuss/flow.json) describes science's draft-first discussion as
 a second, inactive example. It is a flow directory in core format 3 under the
-`discussion` profile, not a schema 2 graph: a manifest, one prose fragment for the flow
+`discussion` profile: a manifest, one prose fragment for the flow
 and one per node, a rendered `SKILL.md` and step records in `flow/discuss/steps/<id>.json`.
 The [flow format](flow-format.md) defines the directory, its check and its rendering.
 Nodes run `request`, `focus`, `agent`, `participant`, `synthesis`; `refused` and `stopped`
 are the other terminals. Nothing installs the directory.
 
 `bin/flow-graph check --flow flow/discuss` checks it, and `just check` runs that. The
-commands without `--flow` (`check`, `render`, `refresh-steps`, `record-retro`) still
-cover only `flow/graph.json` and `flow/steps/`. `tests/test_discuss_graph.py` holds the
+commands without `--flow` (`check`, `render`, `refresh-steps`, `record-retro`) default to the task flow in `skills/flow/`. `tests/test_discuss_graph.py` holds the
 example to the check, including each rule the `discussion` profile adds, and
 `tests/test_discuss_replay.py` replays scripted traces from `tests/fixtures/discuss/`:
 each event names the edge it claims to close, facts are projected from the observations

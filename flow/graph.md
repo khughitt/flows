@@ -1,6 +1,6 @@
 # The flow graph
 
-Rendered by `bin/flow-graph render` from `flow/graph.json` (flow `task`). Do not edit; the test suite compares this file with the render.
+Rendered by `bin/flow-graph render` from `skills/flow/flow.json` (flow `flow`). Do not edit; the test suite compares this file with the render.
 
 ```mermaid
 flowchart LR

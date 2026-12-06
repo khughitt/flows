@@ -12,7 +12,7 @@ from flows.flow_format.profiles.discussion import FACTS, TERMINALS, rules
 
 ROOT = Path(__file__).resolve().parents[1]
 FLOW = ROOT / "flow" / "discuss"
-DEV_GRAPH = json.loads((ROOT / "flow" / "graph.json").read_text())
+DEV_GRAPH = json.loads((ROOT / "skills" / "flow" / "flow.json").read_text())
 STEP_IDS = ["request", "focus", "agent", "participant", "synthesis", "refused", "stopped"]
 SUCCESS = ["request", "focus", "agent", "participant", "synthesis"]
 
@@ -39,7 +39,7 @@ EXPECTED_EDGES = {
 
 
 def duplicate_atoms(manifest: dict, dev: dict) -> list[str]:
-    atoms = [n["atom_id"] for n in manifest["nodes"]] + [s["atom_id"] for s in dev["steps"]]
+    atoms = [n["atom_id"] for n in manifest["nodes"]] + [s["atom_id"] for s in dev["nodes"]]
     return sorted({a for a in atoms if atoms.count(a) > 1})
 
 
@@ -176,7 +176,7 @@ def test_changed_edge_is_detected(flow_copy):
 def test_dev_and_discussion_atom_collision_is_detected():
     manifest = load_manifest()
     dev = copy.deepcopy(DEV_GRAPH)
-    dev["steps"][0]["atom_id"] = manifest["nodes"][2]["atom_id"]
+    dev["nodes"][0]["atom_id"] = manifest["nodes"][2]["atom_id"]
     assert duplicate_atoms(manifest, dev) == [manifest["nodes"][2]["atom_id"]]
 
 
