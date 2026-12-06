@@ -56,6 +56,11 @@ docs_check_cmd := "python3 tools/ops-check && python3 tools/ops-docs check && ta
 # when CI covers every ref in it.
 ci_suite_refs := "refs/heads/*"
 
+# The fresh root flows was published from; the history before it is private (branch
+# private-main, remote legacy). Every pushed commit must descend from it alone
+# (scripts/lineage_guard.py).
+public_root := "5abebac7f973ee5865cce4a0613f106bd5bd0bc3"
+
 # The remote whose pushes CI runs for: a push to any other remote (a mirror, a fork)
 # takes the full gate.
 ci_remote := "origin"
@@ -145,10 +150,12 @@ hook-pre-commit-docs:
 # decision. Before the split this target timed hygiene and the suite together, so its
 # earlier timing series is not comparable with the later one.
 hook-pre-push:
+    python3 scripts/lineage_guard.py {{public_root}}
     {{tt}} hook-pre-push -- sh -c '{{check_cmd}}'
     just test
 
 # What the pre-push hook runs when CI runs the full suite for every pushed ref.
 hook-pre-push-fast:
+    python3 scripts/lineage_guard.py {{public_root}}
     {{tt}} hook-pre-push-fast -- sh -c '{{check_cmd}}'
     just test-fast

@@ -29,6 +29,13 @@ suite on every branch pushed to origin and builds tasks at its pinned revision.
 A skip is not passing evidence. Keep semantic schema/corpus changes on the full
 hygiene route and test affected behavior through the protected focused route.
 
+flows was published from a fresh root (`public_root` in the justfile); the earlier
+history is private, kept as branch `private-main` and remote `legacy`. Pre-push first
+refuses any pushed commit that reaches another root (`scripts/lineage_guard.py`). Move
+an old-lineage branch over with the `git rebase --onto` command the refusal prints,
+never by merging it. A worktree on the old lineage runs its own older hook, without
+this guard: never push its branch before moving it.
+
 ## Layout
 
 - `bin/`: nine extensionless Python tools and adjacent tests. Tests find their
@@ -57,6 +64,8 @@ hygiene route and test affected behavior through the protected focused route.
   `evals/trials/`: frozen registrations; `evals/trial-identity.md`: shared standard.
   `evals/default-arm.toml`: the arm `bin/trial-arm` prints for work no trial governs.
 - `evals/candidates/`: evaluation procedures for saved-case walkthroughs.
+- `scripts/`: maintenance scripts (the pre-push lineage guard); their tests are in
+  `tests/scripts/`.
 - `docs/`: machine, flow format, outcomes, trial references and typed-gate operation.
   `skills/flow/`: current global operating procedure; `skills/pair/`: the pair procedure. `tools/`: vendored checks.
 - New specs, plans, briefs and handoffs go in private records resolved by
