@@ -78,6 +78,28 @@ class LineageGuard(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn(self.private_root, result.stderr)
 
+    def test_a_replace_graft_does_not_hide_the_private_root(self):
+        # A push sends the original objects, so a graft that makes the private root look
+        # descended from the public tip must not make the guard pass.
+        self.git("replace", "--graft", self.private_root, self.public_tip)
+        result = self.guard(f"refs/heads/private {self.private_tip} refs/heads/topic {ZERO}")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(self.private_root, result.stderr)
+
+    def test_an_info_grafts_entry_does_not_hide_the_private_root(self):
+        git_dir = Path(self.git("rev-parse", "--absolute-git-dir"))
+        (git_dir / "info").mkdir(exist_ok=True)
+        (git_dir / "info" / "grafts").write_text(f"{self.private_root} {self.public_tip}\n")
+        result = self.guard(f"refs/heads/private {self.private_tip} refs/heads/topic {ZERO}")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(self.private_root, result.stderr)
+
+    def test_a_ref_to_a_tree_is_an_error_not_a_pass(self):
+        tree = self.git("rev-parse", "private^{tree}")
+        result = self.guard(f"refs/tags/snapshot {tree} refs/tags/snapshot {ZERO}")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("refs/tags/snapshot", result.stderr)
+
     def test_a_deletion_passes(self):
         result = self.guard(f"(delete) {ZERO} refs/heads/topic {self.private_tip}")
         self.assertEqual(result.returncode, 0, result.stderr)

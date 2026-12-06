@@ -11,8 +11,10 @@ descend from the public root alone.
 Reads git's pre-push lines (`<local ref> <local oid> <remote ref> <remote oid>`);
 deletions push nothing. Exit 0: every pushed commit descends from the public root
 only. Exit 1: refused, naming each offending ref and its other roots. Exit 2: usage,
-a malformed line or an object git cannot read.
+a malformed line, an object git cannot read, or a ref that reaches no commit.
+Replace refs and grafts are ignored, since a push sends the original objects.
 """
+import os
 import re
 import subprocess
 import sys
@@ -21,12 +23,21 @@ OID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 MOVE_HINT = "git rebase --onto main $(git merge-base <branch> private-main) <branch>"
 
 
-def roots(oid):
-    result = subprocess.run(["git", "rev-list", "--max-parents=0", oid], capture_output=True, text=True)
+def roots(local_ref, oid):
+    """The root commits a push of `oid` would send. Replace refs and the legacy
+    info/grafts file are ignored: a push sends the original objects, so a graft must
+    not hide a root."""
+    result = subprocess.run(["git", "--no-replace-objects", "rev-list", "--max-parents=0", oid],
+                            capture_output=True, text=True, env={**os.environ, "GIT_GRAFT_FILE": os.devnull})
     if result.returncode != 0:
         sys.stderr.write(f"lineage guard: cannot list the roots of {oid}: {result.stderr.strip()}\n")
         sys.exit(2)
-    return set(result.stdout.split())
+    found = set(result.stdout.split())
+    if not found:
+        sys.stderr.write(f"lineage guard: {local_ref} names {oid}, which reaches no commit; "
+                         "push a commit or a tag of one.\n")
+        sys.exit(2)
+    return found
 
 
 def main(public_root, lines):
@@ -39,7 +50,7 @@ def main(public_root, lines):
         local_ref, oid = fields[0], fields[1]
         if set(oid) == {"0"}:
             continue
-        foreign = sorted(roots(oid) - {public_root})
+        foreign = sorted(roots(local_ref, oid) - {public_root})
         if foreign:
             refused.append((local_ref, foreign))
     for local_ref, foreign in refused:
