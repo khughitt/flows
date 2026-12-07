@@ -251,6 +251,11 @@ def test_the_skill_is_not_written_for_a_flow_that_fails_its_check(sample):
         ("2026-12-06 is the day", 'description: "2026-12-06 is the day"'),
         ("Use it\u2028twice", 'description: "Use it\\u2028twice"'),
         ("Use it\u0085twice", 'description: "Use it\\u0085twice"'),
+        ("Use it\u0080twice now", 'description: "Use it\\u0080twice now"'),
+        ("x\u0080", 'description: "x\\u0080"'),
+        ("Use it\u009ftwice now", 'description: "Use it\\u009ftwice now"'),
+        ("Use it\ufffetwice now", 'description: "Use it\\ufffetwice now"'),
+        ("Use it\ufffftwice now", 'description: "Use it\\ufffftwice now"'),
         ("Caf\u00e9 reviews, weekly", "description: Caf\u00e9 reviews, weekly"),
     ],
 )
