@@ -289,6 +289,20 @@ def test_ask_posts_the_question_and_prints_its_id(repo, fake_bin, state):
     assert f"resume in {repo}" in out
 
 
+def test_ask_prints_answer_forms_a_person_can_paste(repo, fake_bin, state):
+    code, out, err = run_gate("ask", "fl-000001", "designed", "--artifact", "docs/specs/x.md")
+    assert code == 0, err
+    qid = out.split()[0]
+    bare = f"relay inbox answer {qid} decision=accept reason=text:"
+    commented = f"relay inbox answer {qid} decision=request-changes 'reason=text:what to change'"
+    assert f"`{bare}`" in out and f"`{commented}`" in out
+    assert "always give the reason=text: token, with the comment (it may be empty) after the colon" in out
+    for command in (bare, commented):
+        tokens = shlex.split(command)[4:]
+        assert [t.split("=", 1)[0] for t in tokens] == ["decision", "reason"]
+        assert tokens[1].startswith("reason=text:")   # relay's form for a text item: item=text:<text>
+
+
 @pytest.fixture
 def linked_plan(repo):
     path = repo / "docs" / "plans" / "x.md"

@@ -261,7 +261,9 @@ def cmd_ask(task_id: str, gate: str, artifact: str, expires_days: int, *, dry_ru
         path.write_text(json.dumps(q))
         relay_entry("ask", "--file", str(path))
     print(f"{q['id']} gate question posted: {gate} of {task_id}, {artifact} at {revision[:12]}.\n"
-          f"Answer on the phone, with `relay inbox answer {q['id']} decision=accept reason=text:`, "
+          f"Answer on the phone; or in a terminal, accept with `relay inbox answer {q['id']} decision=accept reason=text:` "
+          f"or ask for changes with `relay inbox answer {q['id']} decision=request-changes 'reason=text:what to change'` "
+          "(always give the reason=text: token, with the comment (it may be empty) after the colon); "
           f"or tell me here (I relay it with `flow-gate answer {q['id']} …`); "
           f"then resume in {repo} and run `flow-gate take {task_id} {q['id']}`.")
     return 0
