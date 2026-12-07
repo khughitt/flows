@@ -353,6 +353,16 @@ def test_a_child_with_an_active_impl_round_is_refused(plan):
     refused(plan, child, plan.defer(child), "has impl review history; a reviewed child keeps the normal route")
 
 
+def test_a_child_with_a_note_only_impl_round_is_refused(plan):
+    child = plan.children[0]
+    plan.start(child)
+    plan.work("change.py")
+    plan.tasks("note", child, "review: impl round 1 — verdict: accept; findings: none; reviewer: codex")
+    before = plan.show(child)
+    unchanged(plan, child, plan.defer(child), "has impl review history; a reviewed child keeps the normal route",
+              before)
+
+
 @pytest.mark.parametrize("then", ["verified", "reopened"])
 def test_a_reviewed_child_cannot_replace_its_verdict_with_a_deferral(plan, then):
     child = plan.children[0]

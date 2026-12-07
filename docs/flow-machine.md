@@ -450,6 +450,32 @@ Old `verdict-<n>.json` attachments stay readable history and keep their round nu
 With `--defer-review` it writes the planned-child route's gate instead, reading no
 round and judged against the parent's `plan base:` record (see State derivation).
 
+### Note-only review rounds
+
+`flow-gate verdict note` requires every active impl round since the last gate note to
+have a complete typed record: `round-impl-<n>.json`, `review-impl-<n>.json` and its
+`review:` note. A `review: impl round <n>` note written by hand leaves round `<n>`
+`note only`, and the gate refuses it. Running `review record` afterwards does not repair
+it: the writer reserves round `<n+1>` and writes a second note, so round `<n>` stays
+unresolved and the review counts twice.
+
+To recover, keep the review and its findings on the task (the hand-written note, the
+review text, and the findings acted on), then ask the user for a task-specific flow
+override, recorded visibly on the task as `arm: <trial|flow-default> — override: <why>`.
+Neither of these replaces the override:
+
+- `gate: scoped — invalidated: <reason>` opens a new gate window, but on a planned task
+  it also voids the design and plan approvals.
+- A successful manual `flow-state check` of a hand-written `gate: verified` note checks
+  only the transition and the note grammar. It does not establish that every finding's
+  disposition was checked or that the review read the gated tree, which is what
+  `verdict note` checks. No agent writes that note by hand to get past the refusal.
+
+`review show` already reports a note-only spec, plan or impl round as `note only`, and
+`verdict note --defer-review` refuses any child with impl review history, a note-only
+round included. To prevent the state, reviewers record with `review record`, never by
+writing a `review:` note by hand.
+
 ## Attended implementation review dispatch
 
 The attended Band selector is off by default. The normal native reviewer and manual

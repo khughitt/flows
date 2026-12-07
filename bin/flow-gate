@@ -626,7 +626,9 @@ def complete_rounds(show: dict) -> list[int]:
             if "marker" in evidence:
                 raise GateError(f"{where} has a round marker without its record: hand-made damage, "
                                 "since `review record` writes both in one attach")
-            raise GateError(f"{where} has only a review note; record the review with `review record`")
+            raise GateError(f"Impl round {n} has a review note but no typed record. Running `review record` now "
+                            f"would create a later round and leave round {n} unresolved. "
+                            "See \"Note-only review rounds\" in `docs/flow-machine.md`.")
         if "note" not in evidence:
             raise GateError(f"{where} has a record without its review note: hand-made damage, "
                             "since `review record` writes both in one attach")

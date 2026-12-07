@@ -155,8 +155,26 @@ def hand_attach(scratch, project, name, content):
     scratch.tasks(project["checkout"], "attach", project["task"], path)
 
 
+NOTE_ONLY = ("Impl round {n} has a review note but no typed record. Running `review record` now would create a "
+             "later round and leave round {n} unresolved. See \"Note-only review rounds\" in `docs/flow-machine.md`.")
+
+
+@pytest.mark.parametrize("n", [1, 2])
+def test_a_note_only_round_is_refused_without_advising_review_record(scratch, project, n):
+    if n > 1:
+        accept(scratch, project)
+    scratch.tasks(project["checkout"], "note", project["task"],
+                  f"review: impl round {n} — verdict: accept; findings: none; reviewer: codex")
+    refused = verdict_note(scratch, project)
+    assert refused.returncode == 1, refused.stderr
+    message = NOTE_ONLY.format(n=n)
+    assert message in refused.stderr, refused.stderr
+    assert f"leave round {n} unresolved" in refused.stderr and "Note-only review rounds" in refused.stderr
+    assert "record the review with" not in refused.stderr, refused.stderr
+
+
 @pytest.mark.parametrize("damage, message", [
-    ("note only", "only a review note"),
+    ("note only", "has a review note but no typed record"),
     ("marker without record", "a round marker without its record"),
     ("record without note", "a record without its review note"),
     ("old verdict", "pre-cutover flow-gate"),
