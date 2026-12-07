@@ -15,6 +15,11 @@ Finish that parent outside flow. Dropped children neither need gates nor advance
 the parent. If all filed children were dropped, the parent stays planned until
 integration verification.
 
+A planned leaf without step children is inconsistent: when an approved plan
+settles its work (a milestone with its own branch and review), make it direct
+with `tasks edit <id> --process direct` and a note citing the plan revision; when
+the user chose `planned` for it, a flow-off override is the user's call.
+
 **Who owns the worktree.** The parent owns `.worktrees/<parent-id>` from
 creation through its combined review, integration and its own close; only the
 parent releases it. Each direct child works in it: it moves its claim there
