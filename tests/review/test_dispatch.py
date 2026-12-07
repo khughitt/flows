@@ -82,6 +82,22 @@ def test_unresolved_occurrence_blocks_plain_review_and_verified_gate(scratch, pr
     assert not any(note["text"].startswith("gate: verified ") for note in show["task"]["notes"])
 
 
+def test_outstanding_dispatch_blocks_relayed_replay_and_admission(scratch, occurrence):
+    checkout, task, request, _, _, env = occurrence
+    commit = scratch.git(checkout, "rev-parse", "HEAD")
+    path = write_input(scratch, submission(task, "impl", {"commit": commit}, verdict="accept", findings=[]))
+    args = ("record", task, path, "--relayed-from")
+    source = "conversation://fixture#review-1"
+    recorded = scratch.review(checkout, *args, source, env=env)
+    assert recorded.returncode == 0, recorded.stderr
+    open_slot(scratch, checkout, task, request, env)
+    before = scratch.show(checkout, task)["task_revision"]
+    for locator in (source, "conversation://fixture#review-2"):
+        result = scratch.review(checkout, *args, locator, env=env)
+        assert result.returncode == 1 and "outstanding dispatch" in result.stderr, result.stderr
+    assert scratch.show(checkout, task)["task_revision"] == before
+
+
 def test_other_host_refuses_native_writes_before_slot_visibility(scratch, occurrence):
     checkout, task, _, policy, pin, env = occurrence
     policy.write_text(json.dumps({task: {**pin, "host": "other-host"}}))

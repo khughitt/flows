@@ -1,6 +1,9 @@
 """`flow-gate verdict note` derives the verified gate from every active typed impl round."""
 
 import json
+import os
+from pathlib import Path
+import sys
 
 import pytest
 
@@ -8,8 +11,8 @@ from flows.review.render import render_report
 from flows.review.rounds import reservation
 
 from review_fixtures import (
-    FLOW_STATE, GRANT, HUMAN, attach_decisions, decide, decisions, delegated, notes, record, session, tree_of,
-    relayed_record, write_input,
+    FLOW_STATE, GRANT, HUMAN, REPO, attach_decisions, decide, decisions, delegated, notes, record, session, tree_of,
+    relayed_record, submission, write_input,
 )
 
 
@@ -122,6 +125,43 @@ def test_a_relayed_accept_of_head_is_readable_but_needs_an_ordinary_review(scrat
     accept(scratch, project)
     verified = verdict_note(scratch, project)
     assert verified.returncode == 0, verified.stderr
+    assert verified.stdout.strip() == f"verified tree:{tree}"
+
+
+@pytest.mark.parametrize("rollback", [
+    False,
+    pytest.param(True, marks=pytest.mark.skipif("FLOW_REVIEW_ROLLBACK_BIN" not in os.environ,
+                                               reason="provide the forward revert’s bin directory")),
+], ids=["enabled", "forward-revert"])
+def test_recorded_relay_of_head_cannot_close_verification(scratch, project, rollback):
+    checkout, task = project["checkout"], project["task"]
+    commit = scratch.commit(checkout)
+    tree = tree_of(scratch, checkout)
+    relayed = write_input(scratch, submission(task, "impl", {"commit": commit}, verdict="accept",
+                                            findings=[], prior=[]), "relayed.json")
+    relay_args = ("record", task, relayed, "--relayed-from", "conversation://fixture#review-1")
+    published = scratch.review(checkout, *relay_args)
+    assert published.returncode == 0, published.stderr
+    tool_bin = Path(os.environ["FLOW_REVIEW_ROLLBACK_BIN"]) if rollback else REPO / "bin"
+    env = scratch.reviewer(session(2))
+    gate_args = ("verdict", "note", task, "--checks", CHECKS)
+
+    before = scratch.show(checkout, task)["task_revision"]
+    history = scratch.run(checkout, sys.executable, tool_bin / "review", "show", task, env=env).stdout
+    assert "conversation://fixture#review-1" in history and commit in history
+    if rollback:
+        unavailable = scratch.run(checkout, sys.executable, tool_bin / "review", *relay_args, check=False, env=env)
+        assert unavailable.returncode == 2 and "unrecognized arguments" in unavailable.stderr
+    refused = scratch.run(checkout, sys.executable, tool_bin / "flow-gate", *gate_args,
+                          check=False, env=gate_env(scratch))
+    assert refused.returncode == 1 and "non-relayed review" in refused.stderr, refused.stderr
+    assert scratch.show(checkout, task)["task_revision"] == before
+
+    ordinary = write_input(scratch, submission(task, "impl", {"tree": tree}, verdict="accept",
+                                               findings=[], prior=[]), "ordinary.json")
+    accepted = scratch.run(checkout, sys.executable, tool_bin / "review", "record", task, ordinary, env=env)
+    assert accepted.stdout.startswith(f"recorded {task} impl 2")
+    verified = scratch.run(checkout, sys.executable, tool_bin / "flow-gate", *gate_args, env=gate_env(scratch))
     assert verified.stdout.strip() == f"verified tree:{tree}"
 
 

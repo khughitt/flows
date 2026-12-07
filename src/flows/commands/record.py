@@ -8,7 +8,7 @@ import tempfile
 from flows import flow_state, task_records
 from flows.commands.refusal import Refusal, Usage
 from flows.review import dispatch, identity, render, rounds
-from flows.review.artifacts import BindingError, StaleTree, bind_revision
+from flows.review.artifacts import BindingError, StaleTree, bind_relayed, bind_revision
 from flows.review.contracts import ContractError, encode, parse_review, validate_stored_review
 
 __all__ = ["ATTEMPTS", "RejectedReview", "record"]
@@ -38,17 +38,58 @@ def _snapshot(task_id, kind, show=None):
 
 
 def _retry(stored, input_sha256, session):
-    """This same review, already published: same input from the same reviewer session. A
-    sessionless submission matches only sessionless records."""
-    return next((s for s in stored if s.document["input_sha256"] == input_sha256 and s.session == session), None)
+    """Ordinary replay matches the same input and reviewer session."""
+    return next((s for s in stored if s.document["recorded"]["mode"] != "relayed"
+                 and s.document["input_sha256"] == input_sha256 and s.session == session), None)
 
 
-def _bind(task_id, kind, ref, checkout):
+def _relayed_retry(stored, input_sha256, relay):
+    for review in stored:
+        recorded = review.document["recorded"]
+        if recorded["mode"] != "relayed":
+            continue
+        prior = recorded["relay"]
+        same_input = review.document["input_sha256"] == input_sha256 and prior["commit"] == relay["commit"]
+        if prior["source"] == relay["source"]:
+            if same_input:
+                return review
+            raise RejectedReview(f"{render.address(review.document)} already uses source {prior['source']!r} "
+                                 "with different input; use a versioned locator for a distinct review")
+        if same_input:
+            raise RejectedReview(f"{render.address(review.document)} already records this input from "
+                                 f"{prior['source']!r}; replay with that source")
+    return None
+
+
+def _relay_input(submitted, source, fallback_for, dispatch_key):
+    artifact = submitted["artifact"]
+    commit = artifact["ref"].get("commit") if artifact["kind"] == "impl" else None
+    if source is None:
+        if commit is not None:
+            raise RejectedReview("an implementation commit reference requires --relayed-from")
+        return None
+    if fallback_for is not None or dispatch_key is not None:
+        raise Usage("--relayed-from cannot be combined with --fallback-for or --dispatch-key")
+    if not source.strip() or source.splitlines() != [source]:
+        raise Usage("--relayed-from source must be a nonblank single line")
+    if artifact["kind"] != "impl":
+        raise RejectedReview("--relayed-from applies to implementation reviews")
+    if commit is None:
+        raise RejectedReview("--relayed-from requires an implementation commit reference")
+    if "regime" in submitted:
+        raise RejectedReview("relayed reviews cannot claim a review regime")
+    return {"source": source, "commit": commit}
+
+
+def _bind(task_id, kind, ref, checkout, relay):
     try:
+        if relay is not None:
+            return bind_relayed(task_id, relay["commit"], checkout)
         return bind_revision(task_id, kind, ref, checkout)
     except BindingError as error:
         refusal = RejectedReview if isinstance(error, StaleTree) else Refusal
-        raise refusal(f"{error}. This review was never recorded: {ROUTES[kind]}") from error
+        route = ROUTES[kind] if relay is None else "use the locally available reviewed commit in the active task checkout"
+        raise refusal(f"{error}. This review was never recorded: {route}") from error
 
 
 def _revision(bound):
@@ -68,11 +109,11 @@ def _refuse_duplicate(stored, bound, reviewer):
 
 def _stored_ref(submitted, bound):
     if "tree" in bound:
-        return dict(submitted)
+        return {"tree": bound["tree"]}
     return {**submitted, "path": bound["path"], "repository": bound["repository"], "blob": bound["blob"]}
 
 
-def _build(submitted, bound, round_no, input_sha256, mode, recorder, reviewer):
+def _build(submitted, bound, round_no, input_sha256, mode, recorder, reviewer, relay):
     document = dict(submitted)
     kind = submitted["artifact"]["kind"]
     document["artifact"] = {"kind": kind, "ref": _stored_ref(submitted["artifact"]["ref"], bound)}
@@ -80,6 +121,8 @@ def _build(submitted, bound, round_no, input_sha256, mode, recorder, reviewer):
     document["input_sha256"] = input_sha256
     now = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
     document["recorded"] = {"at": now, "mode": mode, "recorder": recorder}
+    if relay is not None:
+        document["recorded"]["relay"] = relay
     document["reviewer"] = reviewer
     try:
         validate_stored_review(document)
@@ -141,7 +184,7 @@ def _print(status, document, data, *, quiet=False):
 
 
 def record(task_id: str, file: Path, fallback_for: str | None, checkout: Path,
-           dispatch_key: str | None = None, *, quiet: bool = False) -> int:
+           dispatch_key: str | None = None, *, relayed_from: str | None = None, quiet: bool = False) -> int:
     try:
         raw = file.read_bytes()
     except OSError as error:
@@ -150,11 +193,16 @@ def record(task_id: str, file: Path, fallback_for: str | None, checkout: Path,
         submitted = parse_review(raw, task_id)
     except ContractError as error:
         raise RejectedReview(f"{file}: {error}; review not recorded") from error
+    relay = _relay_input(submitted, relayed_from, fallback_for, dispatch_key)
     recorder = identity.observe_identity()
-    try:
-        mode, reviewer = identity.credit(recorder, fallback_for)
-    except identity.IdentityError as error:
-        raise Usage(str(error)) from error
+    if relay is None:
+        try:
+            mode, reviewer = identity.credit(recorder, fallback_for)
+        except identity.IdentityError as error:
+            raise Usage(str(error)) from error
+    else:
+        mode = "relayed"
+        reviewer = {"harness": "none", "label": "none", "limit": "Relayed review, author identity unobserved."}
     kind = submitted["artifact"]["kind"]
     if kind != "impl":
         if dispatch_key is not None:
@@ -165,10 +213,11 @@ def record(task_id: str, file: Path, fallback_for: str | None, checkout: Path,
         if dispatch_key is None:
             dispatch.require_unbound(show)
         return _record(task_id, submitted, raw, checkout, mode, recorder, reviewer, show, dispatch_key, evidence,
-                       guarded=pin is not None, quiet=quiet)
+                       relay=relay, guarded=pin is not None, quiet=quiet)
 
 
-def _record(task_id, submitted, raw, checkout, mode, recorder, reviewer, show=None, dispatch_key=None, evidence=None, *, guarded=False, quiet=False):
+def _record(task_id, submitted, raw, checkout, mode, recorder, reviewer, show=None, dispatch_key=None,
+            evidence=None, *, relay=None, guarded=False, quiet=False):
     kind = submitted["artifact"]["kind"]
     input_sha256 = sha256(raw).hexdigest()
     bound = None
@@ -177,7 +226,9 @@ def _record(task_id, submitted, raw, checkout, mode, recorder, reviewer, show=No
         show = None
         slot = None
         revisions = None
-        if dispatch_key is None:
+        if relay is not None:
+            retry = _relayed_retry(stored, input_sha256, relay)
+        elif dispatch_key is None:
             retry = _retry(stored, input_sha256, reviewer.get("session"))
         else:
             slot, receipt, snapshot, revisions = dispatch.binding(snapshot, dispatch_key, reviewer, mode, input_sha256, evidence)
@@ -188,10 +239,10 @@ def _record(task_id, submitted, raw, checkout, mode, recorder, reviewer, show=No
             _print("already recorded", retry.document, retry.raw, quiet=quiet)
             return 0
         if bound is None:
-            bound = _bind(task_id, kind, submitted["artifact"]["ref"], checkout)
+            bound = _bind(task_id, kind, submitted["artifact"]["ref"], checkout, relay)
         _refuse_duplicate(stored, bound, reviewer)
         round_no = rounds.round_reserved(snapshot, kind) + 1
-        document = _build(submitted, bound, round_no, input_sha256, mode, recorder, reviewer)
+        document = _build(submitted, bound, round_no, input_sha256, mode, recorder, reviewer, relay)
         notes = _notes(document)
         try:
             if guarded and slot is None:

@@ -6,10 +6,11 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 
-from flows import flow_state
+from flows import covered_tree, flow_state
 
-__all__ = ["BindingError", "StaleTree", "bind_live_file", "bind_revision", "blob_at"]
+__all__ = ["BindingError", "StaleTree", "bind_live_file", "bind_relayed", "bind_revision", "blob_at"]
 
 
 class BindingError(ValueError):
@@ -137,6 +138,40 @@ def _historical_file(directory, path, commit, checkout):
     except BindingError as error:
         raise BindingError(f"{repository} at {root}, {commit}:{relative}: {error}") from error
     return {"repository": repository, "path": relative, "blob": _blob(root, data)}, data
+
+
+def bind_relayed(task_id: str, commit: str, checkout: Path) -> dict:
+    """Bind an evidenced commit to the covered tree in the task's own code repository."""
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise BindingError("expected a full reviewed commit ID")
+
+    # Use the checkout's Git metadata and local objects even when invoked from a hook.
+    env = dict(os.environ)
+    for name in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+                 "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE"):
+        env.pop(name, None)
+    env.update(GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1")
+    try:
+        root = Path(covered_tree.git(checkout, "rev-parse", "--show-toplevel", env=env))
+        project = _project(root, checkout)
+        if project["prefix"] != task_id.rsplit("-", 1)[0]:
+            raise BindingError(f"{root} is not in the project for {task_id}")
+        common_dir = ("rev-parse", "--path-format=absolute", "--git-common-dir")
+        actual = Path(covered_tree.git(root, *common_dir, env=env)).resolve()
+        expected = Path(covered_tree.git(Path(project["root"]), *common_dir, env=env)).resolve()
+        if actual != expected:
+            raise BindingError(f"{root} is not a checkout of the registered code repository for {task_id}")
+        if covered_tree.git(root, "cat-file", "-t", commit, env=env) != "commit":
+            raise BindingError(f"{commit} is not a commit")
+        with tempfile.TemporaryDirectory() as directory:
+            env["GIT_INDEX_FILE"] = str(Path(directory) / "index")
+            covered_tree.git(root, "read-tree", commit, env=env)
+            paths = covered_tree.exclusions(project["kind"])
+            return {"tree": covered_tree.write_index_tree(root, paths, env)}
+    except subprocess.CalledProcessError as error:
+        raise BindingError(f"cannot fingerprint reviewed commit {commit} in {checkout}: {error.stderr.strip()}") from error
+    except (OSError, KeyError, TypeError) as error:
+        raise BindingError(f"cannot fingerprint reviewed commit {commit} in {checkout}: {error}") from error
 
 
 def bind_revision(task_id: str, kind: str, ref: dict, checkout: Path) -> dict:

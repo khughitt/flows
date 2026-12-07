@@ -26,12 +26,12 @@ import sys
 import tempfile
 from pathlib import Path
 
-from flows import gate_state
+from flows import covered_tree, gate_state
+from flows.covered_tree import git
 
 __all__ = ["DirtySubmodule", "OwnerLookupError", "PLAN_BASE_HEAD", "WhereError",
            "check_note", "excluded", "fingerprint", "git", "main", "plan_base", "render", "state_of"]
 
-EXCLUDED = ("tasks", "docs/specs", "docs/plans")
 PLAN_BASE_HEAD = "plan base:"
 PLAN_BASE_RE = re.compile(r"plan base: ([0-9a-f]{40})(?: (refs/heads/[^\s]+))?")
 OPEN_STATUSES = ("idea", "todo", "blocked", "doing", "shelved")
@@ -180,11 +180,6 @@ class DirtySubmodule(Exception):
         self.paths = paths
 
 
-def git(repo: Path, *args: str, env: dict | None = None) -> str:
-    return subprocess.run(["git", *args], cwd=repo, check=True, text=True,
-                          capture_output=True, env=env).stdout.strip()
-
-
 def dirty_submodules(repo: Path) -> list[str]:
     out = git(repo, "status", "--porcelain=2", "--ignore-submodules=none")
     dirty = []
@@ -218,11 +213,9 @@ def excluded(repo: Path) -> tuple[str, ...]:
     try:
         project = json.loads(r.stdout)["project"]
         kind = None if project is None else project["kind"]
-        if kind not in (None, "in-tree", "detached", "linked"):
-            raise TypeError(f"kind is {kind!r}, not in-tree, detached or linked")
+        return covered_tree.exclusions(kind)
     except (ValueError, KeyError, TypeError) as e:
         raise WhereError(f"tasks where {repo} gave an unreadable answer ({e}): {r.stdout.strip()[:200]}")
-    return EXCLUDED if kind in (None, "in-tree") else ()
 
 
 def fingerprint(repo: Path, mode: str = "worktree") -> str:
@@ -244,10 +237,7 @@ def fingerprint(repo: Path, mode: str = "worktree") -> str:
             shutil.copy(git_dir / "index", index)
             if mode == "worktree":
                 git(repo, "add", "-A", env=env)
-        paths = excluded(repo)
-        if paths:
-            git(repo, "rm", "-r", "-q", "-f", "--cached", "--ignore-unmatch", "--", *paths, env=env)
-        return git(repo, "write-tree", env=env)
+        return covered_tree.write_index_tree(repo, excluded(repo), env)
 
 
 # --- CLI --------------------------------------------------------------------

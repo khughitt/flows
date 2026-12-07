@@ -66,6 +66,12 @@
       "additionalProperties": false,
       "properties": {"tree":{"$ref":"#/$defs/gitObject"}}
     },
+    "commit": {
+      "type": "object",
+      "required": ["commit"],
+      "additionalProperties": false,
+      "properties": {"commit":{"$ref":"#/$defs/gitObject"}}
+    },
     "decision": {
       "type": "object",
       "required": ["decider", "question", "recommendation"],
@@ -171,7 +177,7 @@
       "additionalProperties": false,
       "properties": {"kind":{"$ref":"#/$defs/artifactKind"}, "ref":{}},
       "if": {"properties":{"kind":{"const":"impl"}}},
-      "then": {"properties":{"ref":{"$ref":"#/$defs/tree"}}},
+      "then": {"properties":{"ref":{"oneOf":[{"$ref":"#/$defs/tree"}, {"$ref":"#/$defs/commit"}]}}},
       "else": {"properties":{"ref":{"$ref":"#/$defs/file"}}}
     },
     "boundArtifact": {

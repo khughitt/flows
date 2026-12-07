@@ -25,11 +25,11 @@ def finish(process, timeout=60):
     return process.returncode, stdout, stderr
 
 
-def released_together(scratch, project, runs):
+def released_together(scratch, project, runs, *record_args):
     """Start every (input, env) run while the lock is held, wait until each attach is parked
     on it, then release them at once."""
     with scratch.prefix_lock("fixture") as lock:
-        processes = [scratch.start_review(project["checkout"], "record", project["task"], path, env=env)
+        processes = [scratch.start_review(project["checkout"], "record", project["task"], path, *record_args, env=env)
                      for path, env in runs]
         wait_until(lambda: len(proc_lock_waiters(lock)) == len(runs), f"{len(runs)} parked attaches")
     return [finish(process) for process in processes]
@@ -49,6 +49,17 @@ def test_simultaneous_identical_calls_publish_one_round(scratch, project):
     assert digest == sha256(attached(show, "review-spec-1.json")).hexdigest()
     assert sorted(item["name"] for item in show["files"]) == [
         "review-spec-1.json", "review-spec-1.md", "round-spec-1.json"]
+
+
+def test_simultaneous_relayed_writes_retry_the_same_locator(scratch, project):
+    commit = scratch.git(project["checkout"], "rev-parse", "HEAD")
+    path = write_input(scratch, submission(project["task"], "impl", {"commit": commit}))
+    env = scratch.reviewer()
+    first, second = released_together(scratch, project, [(path, env), (path, env)],
+                                     "--relayed-from", "conversation://fixture#review-1")
+    assert first[0] == second[0] == 0, (first[2], second[2])
+    assert pointer_of(first[1]) == pointer_of(second[1])
+    assert len(review_notes(scratch.show(project["checkout"], project["task"]))) == 1
 
 
 def test_different_reviews_take_successive_rounds_with_their_own_notes(scratch, project):

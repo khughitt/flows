@@ -40,8 +40,9 @@ class Scratch:
             "TASKS_FORMAT": "json",
         }
 
-    def run(self, cwd, *args, check=True):
-        result = subprocess.run(args, cwd=cwd, env=self.env, capture_output=True, text=True)
+    def run(self, cwd, *args, check=True, env=None):
+        result = subprocess.run(args, cwd=cwd, env=self.env if env is None else env,
+                                capture_output=True, text=True)
         if check:
             assert result.returncode == 0, result.stderr or result.stdout
         return result

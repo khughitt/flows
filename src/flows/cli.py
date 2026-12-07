@@ -1,6 +1,7 @@
 """review: a reviewer records its own typed review, and readers follow each finding.
 
 review record <task> <file> [--fallback-for <harness>:<session>] [--dispatch-key <key>]
+review record <task> <file> --relayed-from <source>            record a relayed review of a committed tree
 review dispatch open|run <task> <request.json>                   open or run a bound impl review
 review dispatch inspect <task> [--key <key>] [--resume]          inspect or reconcile a Band slot
 review dispatch cancel <task> <key> [--native-abort-proof FILE] stop admission and reconcile
@@ -38,6 +39,8 @@ def _parser():
     recording.add_argument("--fallback-for", metavar="HARNESS:SESSION",
                            help="record a review received from a reviewer that could not run this")
     recording.add_argument("--dispatch-key")
+    recording.add_argument("--relayed-from", metavar="SOURCE",
+                           help="record an implementation review of a full commit from a stable source locator")
     deciding = commands.add_parser("decide", help="publish decisions on one recorded review")
     deciding.add_argument("task")
     deciding.add_argument("kind", choices=KINDS)
@@ -80,7 +83,8 @@ def main(argv: list[str]) -> int:
         return int(stop.code or 0)
     try:
         if args.command == "record":
-            return record.record(args.task, args.file, args.fallback_for, Path.cwd(), args.dispatch_key)
+            return record.record(args.task, args.file, args.fallback_for, Path.cwd(), args.dispatch_key,
+                                 relayed_from=args.relayed_from)
         if args.command == "decide":
             return decide.decide(args.task, args.kind, args.round, args.file, Path.cwd())
         if args.command == "dispatch":

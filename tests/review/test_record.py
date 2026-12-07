@@ -9,7 +9,7 @@ import pytest
 
 from review_fixtures import (
     CODEX_THREAD, FLOW_STATE, REPO, ROUTES_FILE, ROUTES_TREE, SPEC, VERIFIED, attached, fake_relay, file_ref,
-    findings, pointer_of, ref_for, review_notes, session, submission, tree_of,
+    decide, decisions, findings, pointer_of, ref_for, review_notes, session, submission, tree_of,
     write_input,
 )
 from flows.review.contracts import validate_stored_review
@@ -202,6 +202,180 @@ def test_reviewer_supplied_tool_fields_and_wrong_task_write_nothing(scratch, pro
 
 
 # --- identity -----------------------------------------------------------------------------
+
+RELAY_SOURCE = "conversation://fixture#review-1"
+
+
+@pytest.mark.parametrize("replacement", [False, True])
+def test_relayed_review_binds_the_earlier_commit_from_the_active_in_tree_checkout(scratch, replacement):
+    checkout, task = scratch.project("fixture")
+    project = {"checkout": checkout, "task": task}
+    code = checkout / "code.py"
+    code.write_text("first = True\n")
+    reviewed = scratch.commit(checkout)
+    reviewed_tree = scratch.run(checkout, FLOW_STATE, "fingerprint", "--head").stdout.strip()
+    code.write_text("second = True\n")
+    head = scratch.commit(checkout)
+    if replacement:
+        scratch.git(checkout, "replace", reviewed, head)
+    code.write_text("staged = True\n")
+    scratch.git(checkout, "add", "code.py")
+    code.write_text("working = True\n")
+    staged = scratch.git(checkout, "show", ":code.py")
+
+    document = submission(task, "impl", {"commit": reviewed}, verdict="revise",
+                          findings=findings()[:1], prior=[])
+    path = write_input(scratch, document)
+    result = scratch.review(checkout, "record", task, path, "--relayed-from", RELAY_SOURCE)
+    assert result.returncode == 0, result.stderr
+    show = scratch.show(checkout, task)
+    stored = json.loads(attached(show, "review-impl-1.json"))
+    assert stored["artifact"]["ref"] == {"tree": reviewed_tree}
+    assert json.loads(attached(show, "round-impl-1.json"))["artifact"] == {"tree": reviewed_tree}
+    assert stored["recorded"]["relay"] == {"source": RELAY_SOURCE, "commit": reviewed}
+    assert stored["recorded"]["mode"] == "relayed"
+    assert stored["recorded"]["recorder"]["stamp"] == VERIFIED["agent"]
+    assert stored["reviewer"]["label"] == stored["reviewer"]["harness"] == "none"
+    assert "session" not in stored["reviewer"]
+    assert stored["reviewer_claim"] == document["reviewer_claim"]
+    report = attached(show, "review-impl-1.md").decode()
+    assert "Reviewer's claim: claude-code/" in report and "Credited: none" in report
+    assert review_notes(show) == ["review: impl round 1 — verdict: revise; findings: Important 1; reviewer: none"]
+    assert not any(note["text"].startswith("review regime:") for note in show["task"]["notes"])
+    assert scratch.git(checkout, "rev-parse", "HEAD") == head
+    assert scratch.git(checkout, "show", ":code.py") == staged == "staged = True"
+    assert code.read_text() == "working = True\n"
+
+    tree = tree_of(scratch, checkout)
+    env = {**scratch.env, "FLOW_GATE_TASKS": scratch.executable, "FLOW_STATE_TASKS": scratch.executable}
+    gate = scratch.gate(checkout, "verdict", "note", task, "--checks", "fixture checks", env=env)
+    assert gate.returncode == 1 and "non-relayed review" in gate.stderr
+    digest = sha256(attached(show, "review-impl-1.json")).hexdigest()
+    dispositions = decisions(project, "impl", 1, digest, [{
+        "type": "disposition", "finding": "N1", "outcome": "addressed", "why": "Fixed in the current tree.",
+        "revision": {"tree": tree},
+    }])
+    result = decide(scratch, project, "impl", 1, dispositions)
+    assert result.returncode == 0, result.stderr
+    ordinary = submission(task, "impl", {"tree": tree}, verdict="accept", findings=[], prior=[])
+    result = scratch.review(checkout, "record", task, write_input(scratch, ordinary, "ordinary.json"))
+    assert result.returncode == 0, result.stderr
+    gate = scratch.gate(checkout, "verdict", "note", task, "--checks", "fixture checks", env=env)
+    assert gate.returncode == 0, gate.stderr
+    assert "important addressed 1/N1" in scratch.show(checkout, task)["task"]["notes"][-1]["text"]
+
+
+def test_relayed_replay_does_not_reopen_an_unavailable_commit(scratch, project):
+    checkout, task = project["checkout"], project["task"]
+    tree = scratch.git(checkout, "rev-parse", "HEAD^{tree}")
+    commit = scratch.git(checkout, "commit-tree", tree, "-m", "Independent reviewed snapshot")
+    path = write_input(scratch, submission(task, "impl", {"commit": commit}))
+    args = ("record", task, path, "--relayed-from", RELAY_SOURCE)
+    first = scratch.review(checkout, *args)
+    assert first.returncode == 0, first.stderr
+    revision = scratch.show(checkout, task)["task_revision"]
+    scratch.commit(checkout)
+    objects = Path(scratch.git(checkout, "rev-parse", "--absolute-git-dir")) / "objects"
+    loose = objects / commit[:2] / commit[2:]
+    saved = scratch.root / "saved-review-commit"
+    loose.rename(saved)
+    try:
+        missing = scratch.run(checkout, "git", "cat-file", "-t", commit, check=False)
+        assert missing.returncode != 0
+        replay = scratch.review(checkout, *args)
+        assert replay.returncode == 0 and replay.stdout.startswith("already recorded"), replay.stderr
+        assert pointer_of(replay.stdout) == pointer_of(first.stdout)
+        assert scratch.show(checkout, task)["task_revision"] == revision
+    finally:
+        saved.rename(loose)
+
+
+def test_relayed_locator_rejects_an_alias_and_accepts_a_distinct_review(scratch, project):
+    checkout, task = project["checkout"], project["task"]
+    commit = scratch.git(checkout, "rev-parse", "HEAD")
+    document = submission(task, "impl", {"commit": commit})
+    path = write_input(scratch, document)
+    changed = write_input(scratch, {**document, "summary": "A separate review."}, "changed.json")
+
+    def relay(path, source):
+        return scratch.review(checkout, "record", task, path, "--relayed-from", source)
+
+    first = relay(path, RELAY_SOURCE)
+    assert first.returncode == 0, first.stderr
+    revision = scratch.show(checkout, task)["task_revision"]
+    for result in (relay(path, "files:alternate.md"), relay(changed, RELAY_SOURCE)):
+        assert result.returncode == 1 and f"{task} impl 1" in result.stderr, result.stderr
+        assert RELAY_SOURCE in result.stderr
+    assert scratch.show(checkout, task)["task_revision"] == revision
+    second = relay(changed, "conversation://fixture#review-2")
+    assert second.returncode == 0 and f"{task} impl 2" in second.stdout, second.stderr
+
+
+@pytest.mark.parametrize("case, reason", [
+    ("ordinary-commit", "--relayed-from"),
+    ("relayed-tree", "commit"),
+    ("relayed-spec", "implementation"),
+    ("relayed-regime", "regime"),
+    ("fallback", "--fallback-for"),
+    ("dispatch", "--dispatch-key"),
+    ("blank", "source"),
+    ("multiline", "single line"),
+    ("short-commit", "commit"),
+    ("wrong-project", "project"),
+    ("missing-commit", "commit"),
+    ("tree-object", "commit"),
+])
+def test_invalid_relay_admission_leaves_the_task_untouched(scratch, project, case, reason):
+    checkout, task = project["checkout"], project["task"]
+    call_checkout = checkout
+    commit = scratch.git(checkout, "rev-parse", "HEAD")
+    document = submission(task, "impl", {"commit": commit})
+    args = ["--relayed-from", RELAY_SOURCE]
+    if case == "ordinary-commit":
+        args = []
+    elif case == "relayed-tree":
+        document["artifact"]["ref"] = {"tree": tree_of(scratch, checkout)}
+    elif case == "relayed-spec":
+        document["artifact"] = {"kind": "spec", "ref": ref_for(scratch, project, "spec")}
+    elif case == "relayed-regime":
+        document["regime"] = {"stages": {"fixture": "pre-release"}, "process": "direct", "rubric": "early-1"}
+    elif case == "fallback":
+        args += ["--fallback-for", "codex:known"]
+    elif case == "dispatch":
+        args += ["--dispatch-key", "example"]
+    elif case == "blank":
+        args[1] = "  "
+    elif case == "multiline":
+        args[1] = "source\ncontinued"
+    elif case == "short-commit":
+        document["artifact"]["ref"]["commit"] = commit[:8]
+    elif case == "wrong-project":
+        call_checkout, _ = scratch.project("other")
+    elif case == "missing-commit":
+        document["artifact"]["ref"]["commit"] = "f" * 40
+    elif case == "tree-object":
+        document["artifact"]["ref"]["commit"] = scratch.git(checkout, "rev-parse", "HEAD^{tree}")
+    before = scratch.show(checkout, task)["task_revision"]
+    result = scratch.review(call_checkout, "record", task, write_input(scratch, document), *args)
+    assert result.returncode in (1, 2) and reason in result.stderr, result.stderr
+    assert scratch.show(checkout, task)["task_revision"] == before
+
+
+def test_a_missing_relayed_commit_is_not_fetched_from_a_promisor_remote(scratch, project):
+    checkout, task = project["checkout"], project["task"]
+    upstream = scratch.repository("upstream")
+    (upstream / "source.py").write_text("external = True\n")
+    commit = scratch.commit(upstream)
+    scratch.git(checkout, "config", "extensions.partialClone", "origin")
+    scratch.git(checkout, "config", "remote.origin.promisor", "true")
+    scratch.git(checkout, "config", "remote.origin.url", upstream.as_uri())
+    path = write_input(scratch, submission(task, "impl", {"commit": commit}))
+    result = scratch.review(checkout, "record", task, path, "--relayed-from", RELAY_SOURCE)
+    assert result.returncode == 1 and commit in result.stderr, result.stderr
+    assert not review_notes(scratch.show(checkout, task))
+    gitdir = Path(scratch.git(checkout, "rev-parse", "--absolute-git-dir"))
+    assert not list((gitdir / "objects" / "pack").glob("*.pack"))
+
 
 def relay_env(monkeypatch, tmp_path, answer, **relay):
     monkeypatch.setenv("CODEX_THREAD_ID", CODEX_THREAD)

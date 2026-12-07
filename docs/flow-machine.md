@@ -382,6 +382,33 @@ grammar, and publishes `round-<kind>-<n>.json`, `review-<kind>-<n>.json` and
 handoff ending in `files:review-<kind>-<n>.json sha256:<record sha256>`. A collision
 retries from the retry check, at most three times.
 
+### Record a relayed implementation review
+
+Use the active task checkout when an outside review identifies the full commit
+it covered. Keep the original review in an authorized location and use a stable
+locator for that exact review. For a paste with several reviews, use a locator
+with a distinct fragment for each review or attach the reviews separately.
+
+Run `bin/review record <task> <file> --relayed-from <source>` with an impl submission
+whose `artifact.ref` is `{"commit":"<full lowercase 40-hex commit ID>"}`. The recorder
+projects that local commit onto the covered tree without switching checkouts,
+fetching objects, or substituting Git replacement objects. A report that identifies
+only a moving branch or cannot establish the reviewed snapshot can be kept as
+evidence while a fresh review is arranged.
+
+The record stores the source and commit alongside the covered tree. The controller
+is the recorder and the review has no credited author. The source is the controller's
+provenance claim. An optional `reviewer_claim` appears as an unverified claim.
+Relayed admission refuses `regime`, `--fallback-for` and `--dispatch-key` and obeys the
+same outstanding-dispatch guard as ordinary recording.
+
+The same source and input bytes replay to the same round. Changed bytes under that
+source or the identical submission under a different locator are refused. Relayed
+findings remain part of verified closure. Record a subsequent non-relayed review of
+the current tree before asking for the verified gate, even if the relayed review
+already covered current HEAD. If obs has no inferred candidate to match to the
+relayed outcome note, its review series reports `unmatched_arrival`.
+
 A `decision` (a ruling on a decision finding) or an `adoption` (approval of an exact
 file revision, with its scope) is settled by exactly one of `human` or `delegated`, and
 may cite the tasks named decision behind it as `task_decision` (a lowercase UUIDv4).
@@ -441,8 +468,8 @@ decision finding of any severity (written as `addressed`; the choice stays in th
 record), or for a minor `deferred` to an open owner; a user-decider finding also needs the human's
 decision, whose choice is the user's quoted words or the option they name exactly
 (`choice_source` `words`), with any disposition choice equal to it. A delegated decision
-and a recorder's reading of the user's words are refused, each with its own message. The latest round's tree must be the
-current fingerprint. The note lists every active round's findings as
+and a recorder's reading of the user's words are refused, each with its own message.
+The latest round must be non-relayed and its tree must match the current fingerprint. The note lists every active round's findings as
 `<severity> <disposition> [<owner>] <n>/<id> <title>` (critical shown as important;
 commas and semicolons in titles become spaces) and the latest round's reviewer label
 without effort, plus its session; `flow-state check` judges it before it is written.
