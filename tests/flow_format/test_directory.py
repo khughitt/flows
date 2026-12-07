@@ -62,6 +62,13 @@ def test_a_linked_directory_is_refused(sample, tmp_path):
     assert "more: not a regular file; a flow directory holds regular files only" in check.problems(sample)
 
 
+def test_a_linked_directory_with_non_utf8_name_is_reported_not_a_traceback(sample):
+    os.symlink(b"nodes", os.path.join(os.fsencode(sample), b"link\xff"))
+    found = check.problems(sample)
+    assert r"link\xff: file name is not UTF-8" in found
+    assert all(p.encode("utf-8") for p in found)
+
+
 def test_the_flow_is_named_for_its_directory(sample):
     renamed = sample.rename(sample.with_name("other"))
     assert "flow 'sample' is not the directory's name 'other'" in check.problems(renamed)
@@ -111,17 +118,45 @@ def test_binding_problems_are_named(sample, mutate, expected):
         ("### Third\n---\n", []),
         # A heading inside a block quote or a list item is still a heading.
         ("> # Quoted\n", ["f.md: line 1: level 1 heading; a fragment starts at level 3"]),
+        ("># Quoted no space\n", ["f.md: line 1: level 1 heading; a fragment starts at level 3"]),
         ("- ## In a list\n", ["f.md: line 1: level 2 heading; a fragment starts at level 3"]),
+        ("- item\n\n    # Deep level 1\n", ["f.md: line 3: level 1 heading; a fragment starts at level 3"]),
+        ("10. item\n\n    # Deep\n", ["f.md: line 3: level 1 heading; a fragment starts at level 3"]),
+        ("- item\n\n      # Indented code inside list\n", []),
         ("1. > # Nested\n", ["f.md: line 1: level 1 heading; a fragment starts at level 3"]),
         ("> Title\n> ===\n", ["f.md: line 2: level 1 heading (underlined); a fragment starts at level 3, and a rule needs a blank line before it"]),
         ("> ### Quoted third\n\n- a list item\n- another, with #2\n\n* * *\n", []),
         # What a fragment opens it closes, or everything rendered after it is swallowed.
         ("Text.\n\n```\nunclosed\n", ["f.md: line 3: code fence is never closed"]),
         ("~~~~\n```\n~~~\n", ["f.md: line 1: code fence is never closed"]),
-        ("Text <!-- note\n# hidden\n", ["f.md: line 1: HTML comment is never closed"]),
-        ("Text <!-- note\n# hidden\n--> more\n", []),
+        ("<!-- note\n# hidden\n", ["f.md: line 1: HTML comment is never closed"]),
+        ("<!-- note\n# hidden\n-->\n", []),
+        ("<!-- note\n```\n-->\n# real heading\n", ["f.md: line 4: level 1 heading; a fragment starts at level 3"]),
         ("Write `<!--` to open a comment.\n\n<!-- one --> and <!-- two -->\n", []),
+        ("Write `` <!-- `` to open a comment.\n", []),
+        ("Mention <!-- in prose without closing it.\n", []),
         ("```\n<!--\n```\n", []),
+        # M12 regressions: mid-paragraph/escaped/indented openers and container-fence interactions.
+        ("Name the task. <!-- note\n\n# Smuggled level 1\n\n--> done\n", ["f.md: line 3: level 1 heading; a fragment starts at level 3"]),
+        ("Text <!-- note\n# Smuggled\n--> more\n", ["f.md: line 2: level 1 heading; a fragment starts at level 3"]),
+        ("    <!-- note\n# Smuggled\n-->\n", ["f.md: line 2: level 1 heading; a fragment starts at level 3"]),
+        ("\\<!--\n# Smuggled\n-->\n", ["f.md: line 2: level 1 heading; a fragment starts at level 3"]),
+        ("[x](http://a/<!--)\n# Smuggled\n", ["f.md: line 2: level 1 heading; a fragment starts at level 3"]),
+        (
+            "Name the task.\n\n> ```\n> example\n\n# Smuggled level 1\n\n```\n",
+            [
+                "f.md: line 6: level 1 heading; a fragment starts at level 3",
+                "f.md: line 8: code fence is never closed",
+            ],
+        ),
+        (
+            "Name the task.\n\n```\n> ```\n```\n\n# Smuggled level 1\n\n```\n",
+            [
+                "f.md: line 7: level 1 heading; a fragment starts at level 3",
+                "f.md: line 9: code fence is never closed",
+            ],
+        ),
+        ("Example:\n\n```markdown\n> ```\n> # Title in the example\n> ```\n```\n", []),
     ],
 )
 def test_fragment_headings_start_at_level_three(text, expected):

@@ -120,6 +120,18 @@ def test_a_file_name_that_is_not_utf8_is_a_problem_line(capsys, sample):
     assert (code, err) == (1, "") and out.splitlines() == ["bad\\xff.txt: file name is not UTF-8"]
 
 
+def test_a_linked_directory_name_that_is_not_utf8_is_a_problem_line(capsys, sample):
+    os.symlink(b"nodes", os.path.join(os.fsencode(sample), b"link\xff"))
+    code, out, err = run(capsys, "check", "--flow", str(sample))
+    assert (code, err) == (1, "")
+    assert out.splitlines() == [
+        "link\\xff: file name is not UTF-8",
+        "SKILL.md stamp cannot be verified: link\\xff: file name is not UTF-8, so the directory has no inputs digest",
+    ]
+    code, out, err = run(capsys, "skill", "--flow", str(sample))
+    assert (code, err) == (1, "") and out.splitlines() == ["link\\xff: file name is not UTF-8"]
+
+
 def test_default_retro_records_the_observed_run_revision(capsys, tmp_path, monkeypatch):
     task_flow = tmp_path / "flow"
     shutil.copytree(ROOT / "skills" / "flow", task_flow)

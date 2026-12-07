@@ -93,9 +93,9 @@ reader of the graph can see which edges are that weak.
 - A fragment has no heading above level 3; the renderer owns levels 1 and 2. A line of
   `---` or `===` directly under text is such a heading, so a rule takes a blank line
   before it. A heading inside a block quote or a list item counts; one inside a code
-  fence or an HTML comment does not.
-- A fragment closes every code fence and HTML comment it opens, since an open one would
-  swallow everything rendered after it.
+  fence or a block HTML comment (`<!--` at the start of a line) does not.
+- A fragment closes every code fence and block HTML comment it opens, since an open one
+  would swallow everything rendered after it.
 - No fragment is `SKILL.md` or lies under `steps/`.
 
 ## The check
