@@ -918,12 +918,66 @@ def test_run_probe_rejects_broken_baseline_and_infra_exit_codes(tmp_path):
     doc = json.loads(out_broken.read_text())
     assert doc["status"] == "incomplete"
     assert doc["outcomes"][0]["result"] == "infra_error"
+    # The rationale carries the command's own diagnostic, not only its exit code.
+    rationale = doc["outcomes"][0]["rationale"]
+    assert rationale.startswith("Unmutated baseline check failed (exit 4); output tail: ")
+    assert "not found: does-not-exist.py" in rationale
     assert fg.check_stochastic_receipt(doc, root=ROOT) != []
     assert fg._is_infra_failure(-15, "") is True
     assert fg._is_infra_failure(4, "") is True
     assert fg._is_infra_failure(2, "ERROR collecting test_mod.py") is True
     assert fg._is_infra_failure(2, "FAIL: test_mod") is False
     assert fg._is_infra_failure(1, "FAILED test_mod.py::test_a") is False
+
+
+def test_run_probe_candidate_infra_exit_carries_output_tail(tmp_path):
+    repo = tmp_path / "repo"
+    env = _init_isolated_git_repo(repo, tmp_path)
+    mod = repo / "m.py"
+    mod.write_text("def f(x):\n    return 0\n")
+    subprocess.run(["git", "add", "m.py"], cwd=repo, env=env, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=repo, env=env, check=True)
+    mod.write_text("def f(x):\n    if x > 0:\n        return 1\n    return 0\n")
+    subprocess.run(["git", "add", "m.py"], cwd=repo, env=env, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "guard"], cwd=repo, env=env, check=True)
+    base_sha = _git_out(["rev-parse", "HEAD~1"], repo, env)
+    head_sha = _git_out(["write-tree"], repo, env)
+
+    # Passes unmutated; with the guard disabled it reports on stderr and exits 4 (infra).
+    check = "import sys, m\nif m.f(1) != 1:\n    sys.stderr.write('harness refused: guard fixture missing\\n')\n    sys.exit(4)\n"
+    out = tmp_path / "infra-receipt.json"
+    r = subprocess.run(
+        [sys.executable, str(SCRIPT), "run-probe", "--task", "flows-9758a7", "--base", base_sha,
+         "--head-tree", head_sha, "--output", str(out), "--file", "m.py", "--",
+         sys.executable, "-c", check],
+        cwd=repo, env=env, text=True, capture_output=True,
+    )
+    assert r.returncode == 1, r.stderr
+    outcome = json.loads(out.read_text())["outcomes"][0]
+    assert outcome["result"] == "infra_error"
+    assert outcome["rationale"] == (
+        "Check command failed with infrastructure exit 4; output tail: harness refused: guard fixture missing"
+    )
+
+
+def test_output_tail_is_bounded_by_lines_and_utf8_bytes():
+    assert fg._output_tail("", "") == "(no output)"
+    assert fg._output_tail("  \n", "\n") == "(no output)"
+    assert fg._output_tail("first\n", "second\n") == "first | second"
+
+    many = "".join(f"line {i}\n" for i in range(100))
+    tail = fg._output_tail(many, "")
+    parts = tail.split(" | ")
+    assert len(parts) == fg.PROBE_OUTPUT_TAIL_LINES
+    assert parts[-1] == "line 99"
+
+    wide = "é" * 5000  # two UTF-8 bytes each, one line
+    tail = fg._output_tail(wide, "")
+    encoded = tail.encode("utf-8")
+    assert len(encoded) <= fg.PROBE_OUTPUT_TAIL_BYTES
+    assert tail.startswith("…")
+    assert tail.endswith("é")
+    encoded.decode("utf-8")  # no split character
 
 
 def test_run_probe_enforces_probe_wide_deadline_and_reaps_descendants(tmp_path):

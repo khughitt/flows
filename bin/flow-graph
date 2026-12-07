@@ -508,6 +508,26 @@ def _extract_failing_check(output: str, fallback: str) -> str:
     return fallback
 
 
+# An infra rationale carries the end of the check's own output so the receipt
+# says why it failed. Receipts are attached to task records: keep it small.
+PROBE_OUTPUT_TAIL_LINES = 12
+PROBE_OUTPUT_TAIL_BYTES = 1200
+
+
+def _output_tail(stdout: str, stderr: str) -> str:
+    """Last non-blank lines of stdout then stderr, joined on one line, capped in lines and UTF-8 bytes."""
+    lines = [ln.strip() for ln in f"{stdout}\n{stderr}".splitlines() if ln.strip()]
+    if not lines:
+        return "(no output)"
+    tail = " | ".join(lines[-PROBE_OUTPUT_TAIL_LINES:])
+    encoded = tail.encode("utf-8")
+    if len(encoded) <= PROBE_OUTPUT_TAIL_BYTES:
+        return tail
+    marker = "…"
+    keep = PROBE_OUTPUT_TAIL_BYTES - len(marker.encode("utf-8"))
+    return marker + encoded[-keep:].decode("utf-8", errors="ignore")
+
+
 def _is_infra_failure(rc: int, output: str) -> bool:
     if rc < 0 or rc in (3, 4, 5, 126, 127):
         return True
@@ -839,7 +859,8 @@ def run_probe(
                             "test_or_check": fallback_check,
                             "exit_code": base_rc if base_rc is not None else 127,
                             "elapsed_s": base_elapsed,
-                            "rationale": f"Unmutated baseline check failed (exit {base_rc})",
+                            "rationale": (f"Unmutated baseline check failed (exit {base_rc}); "
+                                          f"output tail: {_output_tail(base_out, base_err)}"),
                             "counterexample": None,
                         }
                     )
@@ -892,7 +913,8 @@ def run_probe(
                                     "test_or_check": fallback_check,
                                     "exit_code": rc if rc is not None else 127,
                                     "elapsed_s": elapsed,
-                                    "rationale": f"Check command failed with infrastructure exit {rc}",
+                                    "rationale": (f"Check command failed with infrastructure exit {rc}; "
+                                                  f"output tail: {_output_tail(out_str, err_str)}"),
                                     "counterexample": None,
                                 }
                             )
