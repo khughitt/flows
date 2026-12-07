@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from flows.review.artifacts import BindingError, bind_live_file, bind_revision
+from flows.review import artifacts
+from flows.review.artifacts import BindingError, bind_live_file, bind_relayed, bind_revision
 
 
 pytestmark = pytest.mark.usefixtures("binding_environment")
@@ -106,3 +107,14 @@ def test_implementation_uses_flow_state_fingerprint(scratch):
     file_at(checkout / "new.py")
     with pytest.raises(BindingError, match="fingerprint"):
         bind_revision(task, "impl", {"tree": tree}, checkout)
+
+
+def test_relayed_binding_rejects_a_different_git_repository_even_if_registry_names_the_project(scratch, monkeypatch):
+    registered, task = scratch.project("alpha")
+    other = scratch.repository("unrelated")
+    commit = scratch.commit(other)
+    registered_project = scratch.tasks(registered, "where", registered)["project"]
+    # Simulate stale resolution that names the right project for an unrelated checkout.
+    monkeypatch.setattr(artifacts, "_project", lambda path, checkout: registered_project)
+    with pytest.raises(BindingError, match="registered code repository"):
+        bind_relayed(task, commit, other)
