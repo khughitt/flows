@@ -141,9 +141,8 @@ def check_owners(verdict: gate_state.Verdict) -> tuple[int, str] | None:
 
 def check_note(text: str) -> tuple[int, str]:
     """Judge a note about to be written: (exit code, line). Stricter than the derivation,
-    which still accepts a verified gate without a tree or a verdict, and a deferred finding
-    without an owner, in old records. A deferred finding's owner is read through
-    FLOW_STATE_TASKS; a failed read raises OwnerLookupError."""
+    which still accepts older implementing and verified notes. A deferred finding's
+    owner is read through FLOW_STATE_TASKS; a failed read raises OwnerLookupError."""
     p = gate_state.parse_note(text)
     if p.kind == "not-a-gate":
         try:
@@ -158,6 +157,10 @@ def check_note(text: str) -> tuple[int, str]:
         return (0, f"outcome {shape}") if ok else (3, f"malformed: outcome {shape}: does not match its shape")
     if p.kind == "malformed":
         return 3, f"malformed: {p.why}"
+    if p.state == "implementing" and (not p.detail or p.detail.startswith(("—", "-"))):
+        marker = gate_state.BACK_EDGE_RE.match(p.detail)
+        if not marker or marker[1] != "reopened":
+            return 3, "malformed: implementing gate requires a worktree first (gate: implementing <worktree>)"
     if p.state == "verified":
         lacks = ([] if p.tree else ["verified gate without tree:<hash>"]) + (
             [] if p.verdict else ["verified gate without a verdict (checks:, review:, reviewer:)"])
