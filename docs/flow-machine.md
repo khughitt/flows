@@ -430,8 +430,9 @@ the impl rounds after the last parsed `gate:` note (`FS.parse_note(text).kind ==
 `attached:` ledger note, or a `review: impl round <n>` note. Each must be a complete
 typed record with its note: an old verdict round is finished with the pre-cutover
 flow-gate, and a note-only round, a marker without a record and a record without a
-note are refused. Each finding's latest disposition must be `addressed`, or for a
-minor `deferred` to an open owner; a user-decider finding also needs the human's
+note are refused. Each finding's latest disposition must be `addressed`, `decided` for a
+decision finding of any severity (written as `addressed`; the choice stays in the review
+record), or for a minor `deferred` to an open owner; a user-decider finding also needs the human's
 decision, whose choice is the user's quoted words or the option they name exactly
 (`choice_source` `words`), with any disposition choice equal to it. A delegated decision
 and a recorder's reading of the user's words are refused, each with its own message. The latest round's tree must be the

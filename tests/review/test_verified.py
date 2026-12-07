@@ -103,7 +103,9 @@ def test_an_older_gate_window_is_ignored(scratch, project):
     (lambda r: [e for e in r["events"] if e["type"] != "decision"], "N2 needs the user's decision"),
     (lambda r: [*r["events"][:3], addressed("N2", r["tree"], choice="A"), *r["events"][4:]], "choice A"),
     (lambda r: [*r["events"][:1], {**r["events"][1], "outcome": "rejected"}, *r["events"][2:]], "rejected"),
-    (lambda r: [*r["events"][:3], {**r["events"][3], "outcome": "decided"}, *r["events"][4:]], "decided"),
+    (lambda r: [e for e in r["events"] if e["type"] != "decision" and e.get("finding") != "N2"]
+     + [{"type": "disposition", "finding": "N2", "outcome": "decided", "choice": "B", "why": "Five."}],
+     "N2 needs the user's decision"),
     (lambda r: [*r["events"][:2], {"type": "disposition", "finding": "N1", "outcome": "deferred",
                                    "owner": r["owner"], "why": "Later."}, *r["events"][3:]], "N1"),
     (lambda r: r["events"][:-1], "M2 has no disposition"),
@@ -242,3 +244,63 @@ def test_the_users_whole_answer_recorded_as_the_choice_passes(scratch, project, 
     result = verdict_note(scratch, project)
     assert result.returncode == 0, result.stderr
     assert "important addressed 1/N2 Which retry bound" in notes(scratch, project)[-1]
+
+
+# --- a decision finding settled with `decided` -----------------------------------------------
+
+AUTHOR_DECISION = {"id": "M3", "severity": "minor", "kind": "decision", "title": "Keep or emit the field",
+                   "body": "Either works.",
+                   "decision": {"decider": "author", "question": "Keep the field?",
+                                "options": [{"id": "keep", "text": "keep"}, {"id": "emitted", "text": "emit it"}],
+                                "recommendation": {"option": "keep", "reason": "No reader needs it."}}}
+
+
+@pytest.mark.parametrize("severity, text", [("minor", "minor addressed"), ("important", "important addressed")])
+def test_an_authors_decided_decision_passes_as_addressed(scratch, project, severity, text):
+    finding = {**AUTHOR_DECISION, "severity": severity}
+    digest = record(scratch, project, "impl", findings=[finding], env=scratch.reviewer(session(1)))
+    dispose(scratch, project, {"digest": digest}, [
+        {"type": "disposition", "finding": "M3", "outcome": "decided", "choice": "keep", "why": "No reader."}])
+    accept(scratch, project)
+    result = verdict_note(scratch, project)
+    assert result.returncode == 0, result.stderr
+    assert f"review: {text} 1/M3 Keep or emit the field;" in notes(scratch, project)[-1]
+
+
+def test_the_users_decided_decision_passes_with_the_humans_ruling(scratch, project, reviewed):
+    events = [*reviewed["events"][:3],
+              {"type": "disposition", "finding": "N2", "outcome": "decided", "choice": "B", "why": "Five."},
+              *reviewed["events"][4:]]
+    dispose(scratch, project, reviewed, events)
+    accept(scratch, project)
+    result = verdict_note(scratch, project)
+    assert result.returncode == 0, result.stderr
+    assert "important addressed 1/N2 Which retry bound" in notes(scratch, project)[-1]
+
+
+def test_a_decided_decision_must_match_the_humans_choice(scratch, project, reviewed):
+    events = [*reviewed["events"][:3],
+              {"type": "disposition", "finding": "N2", "outcome": "decided", "choice": "A", "why": "Three."},
+              *reviewed["events"][4:]]
+    dispose(scratch, project, reviewed, events)
+    accept(scratch, project)
+    refused = verdict_note(scratch, project)
+    assert refused.returncode == 1 and "but the human chose B" in refused.stderr, refused.stderr
+
+
+def test_a_refused_decision_finding_names_decided_as_a_way_through(scratch, project):
+    digest = record(scratch, project, "impl", findings=[AUTHOR_DECISION], env=scratch.reviewer(session(1)))
+    dispose(scratch, project, {"digest": digest}, [
+        {"type": "disposition", "finding": "M3", "outcome": "rejected", "why": "Not a finding."}])
+    accept(scratch, project)
+    refused = verdict_note(scratch, project)
+    assert refused.returncode == 1, refused.stderr
+    assert ("M3 is minor and rejected; the gate takes addressed, or deferred to an open owner, or decided"
+            in refused.stderr), refused.stderr
+
+
+def test_a_defect_finding_cannot_be_decided(scratch, project, reviewed):
+    document = decisions(project, "impl", 1, reviewed["digest"], [
+        {"type": "disposition", "finding": "M1", "outcome": "decided", "choice": "keep", "why": "Keep."}])
+    refused = decide(scratch, project, "impl", 1, document, "defect-decided.json")
+    assert refused.returncode != 0 and "M1 is a defect; only a decision finding is decided" in refused.stderr
