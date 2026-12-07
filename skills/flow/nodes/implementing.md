@@ -39,7 +39,8 @@ new round; finish an earlier-procedure window under that procedure.
      park `--waiting-on user --reason decision`.
 4. **Decide.** `<flows-root>/bin/review decide <id> impl <round> <file>`
    (`flow/schemas/review-decisions.schema.json`): address critical and
-   important findings; a deferred minor names its open owner; a user-decided
+   important findings, or settle a decision finding as `decided` with its
+   choice; a deferred minor names its open owner; a user-decided
    finding records the person's own ruling, their words as the choice or the
    option id they name. A delegated decision or your reading of their words
    does not pass the gate.

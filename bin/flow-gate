@@ -655,9 +655,14 @@ def gate_finding(n: int, finding: dict) -> str:
         if "choice" in outcome and outcome["choice"] != authority["choice"]:
             raise GateError(f"{where}: {fid}'s latest disposition names choice {outcome['choice']}, "
                             f"but the human chose {authority['choice']}")
-    text = GATE_TEXT.get((finding["severity"], outcome["outcome"]))
+    disposition = outcome["outcome"]
+    if disposition == "decided" and finding["kind"] == "decision":
+        disposition = "addressed"   # a settled decision is written as addressed; its choice stays in the record
+    text = GATE_TEXT.get((finding["severity"], disposition))
     if text is None:
         allowed = "addressed" if finding["severity"] != "minor" else "addressed, or deferred to an open owner"
+        if finding["kind"] == "decision":
+            allowed += ", or decided"
         raise GateError(f"{where}: {fid} is {finding['severity']} and {outcome['outcome']}; the gate takes {allowed}")
     owner = [outcome["owner"]] if outcome["outcome"] == "deferred" else []
     title = " ".join(finding["title"].replace(",", " ").replace(";", " ").split())
