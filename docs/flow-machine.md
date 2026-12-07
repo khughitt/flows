@@ -166,7 +166,10 @@ note grammar. The direct and planned chains, human gates, implementation review,
 deferred-review obligation and derived transitions are checked together.
 `bin/flow-graph render` prints the diagram in [flow/graph.md](../flow/graph.md).
 
-`bin/flow-graph refresh-steps` appends active revisions under `skills/flow/steps/`.
+`bin/flow-graph refresh-steps` updates active revisions under `skills/flow/steps/`.
+It requires a git work tree: when a record's last revision is not committed at `HEAD`
+and nothing in the record cites it, refresh replaces it (or drops it if reverted to the
+previous revision) instead of appending an intermediate revision; otherwise it appends.
 Each new revision identifies the node fragment, contract and flow inputs.
 After editing the manifest or prose, refresh the records and regenerate the entry
 with `bin/flow-graph skill --flow skills/flow`.
