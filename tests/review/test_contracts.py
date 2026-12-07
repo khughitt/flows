@@ -11,6 +11,8 @@ from flows.review.contracts import (
     validate_stored_review,
 )
 
+from review_fixtures import relayed_record
+
 
 TASK = "fixture-123abc"
 SHA256 = "c" * 64
@@ -221,3 +223,26 @@ def test_stored_human_sets_still_validate(name):
     document = json.loads((FIXTURES / name).read_bytes())
     validate_stored_decisions(document)
     assert all("human" in event for event in document["events"] if event["type"] != "disposition")
+
+
+def test_the_stored_relay_has_an_uncredited_identity_without_a_regime():
+    validate_stored_review(relayed_record(TASK, "a" * 40, "b" * 40))
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda record: record["recorded"].pop("relay"),
+    lambda record: record["recorded"].update(mode="self"),
+    lambda record: record["recorded"]["relay"].update(source=" "),
+    lambda record: record["recorded"]["relay"].update(extra="ignored"),
+    lambda record: record["artifact"].update(kind="spec", ref={
+        "path": "docs/spec.md", "sha256": SHA256, "repository": "fixture:records", "blob": "a" * 40}),
+    lambda record: record.update(regime={"stages": {"fixture": "pre-release"}, "process": "direct", "rubric": "early-1"}),
+    lambda record: record["reviewer"].update(label="codex"),
+    lambda record: record["reviewer"].update(harness="codex"),
+    lambda record: record["reviewer"].update(session="codex:guessed"),
+])
+def test_invalid_stored_relay_shapes_are_refused(mutate):
+    record = relayed_record(TASK, "a" * 40, "b" * 40)
+    mutate(record)
+    with pytest.raises(ContractError):
+        validate_stored_review(record)

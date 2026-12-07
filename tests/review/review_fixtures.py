@@ -156,6 +156,19 @@ def submission(task, kind, ref, **fields):
     }
 
 
+def relayed_record(task, tree, commit, *, source="conversation://fixture#review-1"):
+    """A complete stored relayed acceptance for exercising readers without the writer."""
+    return {
+        **submission(task, "impl", {"tree": tree}, verdict="accept", findings=[], prior=[]),
+        "round": 1,
+        "input_sha256": "c" * 64,
+        "recorded": {"at": "2026-12-07T20:00:00Z", "mode": "relayed",
+                     "recorder": {"harness": "none", "source": "fixture", "binding": "none"},
+                     "relay": {"source": source, "commit": commit}},
+        "reviewer": {"harness": "none", "label": "none", "limit": "Relayed review, author identity unobserved."},
+    }
+
+
 def file_ref(path, data, **extra):
     return {"path": str(path), "sha256": sha256(data).hexdigest(), **extra}
 

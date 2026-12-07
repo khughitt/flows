@@ -700,8 +700,11 @@ def write_verified(task_id, checks, repo, show):
         histories = [decisions.finding_history(show, "impl", n) for n in active]
     except ContractError as e:
         raise GateError(f"{e}; nothing written") from e
-    texts = [gate_finding(history["round"], finding) for history in histories for finding in history["findings"]]
     latest = histories[-1]
+    if latest["recorded"]["mode"] == "relayed":
+        raise GateError(f"impl round {latest['round']} was relayed: verification requires a subsequent "
+                        "non-relayed review of the current tree")
+    texts = [gate_finding(history["round"], finding) for history in histories for finding in history["findings"]]
     f = current_fingerprint(repo)
     if latest["revision"]["tree"] != f:
         raise GateError(f"impl round {latest['round']} reviewed tree {latest['revision']['tree']}, not the current "

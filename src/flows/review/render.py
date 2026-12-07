@@ -127,6 +127,13 @@ def _prior(record):
     return lines
 
 
+def _relay_provenance(recorded):
+    if recorded["mode"] != "relayed":
+        return []
+    relay = recorded["relay"]
+    return [f"Relayed source: {relay['source']}", f"Reviewed commit: {relay['commit']}"]
+
+
 def _identity(record):
     reviewer, recorded = record["reviewer"], record["recorded"]
     recorder = recorded["recorder"]
@@ -139,6 +146,7 @@ def _identity(record):
     lines.append(f"Recorder: {observed} via {recorder['source']}, {bound}"
                  + (f"; {recorder['reason']}" if "reason" in recorder else ""))
     lines.append(f"Recorded: {recorded['at']} ({recorded['mode']})")
+    lines += _relay_provenance(recorded)
     claim = record.get("reviewer_claim")
     if claim:
         said = ", ".join(x for x in (claim.get("stamp"), claim.get("effort") and f"effort {claim['effort']}") if x)
@@ -296,6 +304,7 @@ def _history_round(round_):
     lines = [f"{head}; verdict {round_['verdict']} by {round_['reviewer']['label']}; "
              f"files:review-{round_['kind']}-{round_['round']}.json sha256:{round_['record_sha256']}",
              f"  Revision: {_where(round_['revision'])}", *_adoptions(round_)]
+    lines.extend(f"  {line}" for line in _relay_provenance(round_["recorded"]))
     for finding in round_["findings"]:
         lines += _finding_history(finding)
     if round_["prior"]:

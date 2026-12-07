@@ -4,9 +4,12 @@ import json
 
 import pytest
 
+from flows.review.render import render_report
+from flows.review.rounds import reservation
+
 from review_fixtures import (
     FLOW_STATE, GRANT, HUMAN, attach_decisions, decide, decisions, delegated, notes, record, session, tree_of,
-    write_input,
+    relayed_record, write_input,
 )
 
 
@@ -88,6 +91,38 @@ def test_the_gate_derives_every_active_round_including_a_short_final_accept(scra
     assert (judged.returncode, judged.stdout.strip()) == (0, "gate verified")
     state = scratch.run(project["checkout"], FLOW_STATE, project["task"], "--json", check=False)
     assert json.loads(state.stdout)["state"] == "verified"
+
+
+def test_a_relayed_accept_of_head_is_readable_but_needs_an_ordinary_review(scratch, project):
+    checkout, task = project["checkout"], project["task"]
+    commit = scratch.commit(checkout)
+    tree = scratch.run(checkout, FLOW_STATE, "fingerprint", "--head").stdout.strip()
+    assert tree == tree_of(scratch, checkout)
+    stored = relayed_record(task, tree, commit)
+    marker = reservation(task, "impl", 1, {"command": "review", "input_sha256": "c" * 64}, {"tree": tree})
+    marker_path = write_input(scratch, marker, "round-impl-1.json")
+    record_path = write_input(scratch, stored, "review-impl-1.json")
+    report = record_path.with_suffix(".md")
+    report.write_text(render_report(stored))
+    scratch.tasks(checkout, "attach", task, marker_path, record_path, report, "--note",
+                  "review: impl round 1 — verdict: accept; findings: none; reviewer: none")
+
+    before = scratch.show(checkout, task)["task_revision"]
+    refused = verdict_note(scratch, project)
+    assert refused.returncode == 1 and "non-relayed review" in refused.stderr, refused.stderr
+    assert scratch.show(checkout, task)["task_revision"] == before
+
+    history = scratch.review(checkout, "show", task, "--kind", "impl")
+    assert history.returncode == 0, history.stderr
+    for value in (commit, "conversation://fixture#review-1"):
+        assert value in history.stdout
+        assert value in report.read_text()
+    assert "Reviewer's claim:" in report.read_text()
+
+    accept(scratch, project)
+    verified = verdict_note(scratch, project)
+    assert verified.returncode == 0, verified.stderr
+    assert verified.stdout.strip() == f"verified tree:{tree}"
 
 
 def test_an_older_gate_window_is_ignored(scratch, project):

@@ -257,8 +257,17 @@
           "additionalProperties": false,
           "properties": {
             "at": {"$ref":"#/$defs/time"},
-            "mode": {"enum":["self", "fallback"]},
-            "recorder": {"$ref":"#/$defs/recorder"}
+            "mode": {"enum":["self", "fallback", "relayed"]},
+            "recorder": {"$ref":"#/$defs/recorder"},
+            "relay": {
+              "type": "object",
+              "required": ["source", "commit"],
+              "additionalProperties": false,
+              "properties": {
+                "source": {"$ref":"#/$defs/line"},
+                "commit": {"$ref":"#/$defs/gitObject"}
+              }
+            }
           }
         },
         "reviewer": {
@@ -272,7 +281,21 @@
             "limit": {"$ref":"#/$defs/prose"}
           }
         }
-      }
+      },
+      "if": {"properties":{"recorded":{"properties":{"mode":{"const":"relayed"}}}}},
+      "then": {
+        "not": {"required":["regime"]},
+        "properties": {
+          "artifact": {"properties":{"kind":{"const":"impl"}}},
+          "recorded": {"required":["relay"]},
+          "reviewer": {
+            "required": ["limit"],
+            "not": {"required":["session"]},
+            "properties": {"harness":{"const":"none"}, "label":{"const":"none"}}
+          }
+        }
+      },
+      "else": {"properties":{"recorded":{"not":{"required":["relay"]}}}}
     }
   }
 }
