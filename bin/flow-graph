@@ -4,7 +4,7 @@
 flow-graph check [--flow DIR]                       validate the directory and its rendered skill
 flow-graph skill --flow DIR                         render DIR/SKILL.md within its entry budget
 flow-graph render [--path direct|planned]           print the task flow diagram (Mermaid)
-flow-graph refresh-steps [--flow DIR]               append active revisions with the inputs digest
+flow-graph refresh-steps [--flow DIR]               update active revisions with the inputs digest
 flow-graph check-receipt <path>                     validate a stochastic-receipt JSON file
 flow-graph record-retro [--flow DIR] --entry PATH|- (--helped|--hurt) --assessor LABEL
            [--step ID] [--session HARNESS:ID ... --observed TEXT]

@@ -252,11 +252,17 @@ fragment file and its `contract_sha256` the digest of
 `{"node": <the node object>, "edges": [<its outgoing edges, in manifest order>]}` as
 canonical JSON (sorted keys, no spaces, UTF-8). Both must match the directory.
 
-`bin/flow-graph refresh-steps --flow <dir>` appends a revision to each record whose
-node's fragment or contract changed, leaving recorded history as it is. It reads every
-record first and writes none while one is missing, unparseable or outside the schema. The new
-revision also records `inputs_sha256`, the flow's inputs digest when the revision is
-written. A change to `flow.md` or to another node alone appends nothing, so a revision's
+`bin/flow-graph refresh-steps --flow <dir>` updates each record whose node's fragment or
+contract changed. It requires a git work tree and fails without writing outside one. When
+a record's last revision is not in that record as committed at `HEAD` and no event,
+incident, assessment or retro in the record cites it, refresh replaces it (or drops it if
+the edit reverted to the previous revision) so iterating before a commit leaves no
+intermediate revisions; a revision committed at `HEAD` or cited in the record is never
+replaced and gets a new revision appended instead. It reads every record and each changed
+record's `HEAD` baseline first and writes none while one is missing, unparseable or
+outside the schema.
+The new revision also records `inputs_sha256`, the flow's inputs digest when the revision
+is written. A change to `flow.md` or to another node alone adds nothing, so a revision's
 inputs digest is the one it was written with, not the directory's current one. Locator
 paths are relative to the flows checkout, or to the directory's parent for a flow
 outside it.

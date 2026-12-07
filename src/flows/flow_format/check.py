@@ -79,7 +79,7 @@ def write_skill(flow_dir: Path) -> int:
 
 
 def refresh_steps(flow_dir: Path, locator_base: Path) -> list[str]:
-    """Append revisions to the step records of a profile that keeps them; returns the node ids."""
+    """Update revisions on the step records of a profile that keeps them; returns the node ids."""
     manifest, profile = load(flow_dir)
     if profile is None or not profile.step_records:
         raise FlowProblems([f"flow {manifest['flow']} keeps no step records: no profile requires them"])

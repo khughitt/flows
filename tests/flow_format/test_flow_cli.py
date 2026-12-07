@@ -81,12 +81,30 @@ def test_skill_writes_and_refuses(capsys, sample):
     assert (sample / "SKILL.md").read_bytes() == before
 
 
-def test_refresh_steps_reports_what_it_changed(capsys, discuss, sample):
-    assert run(capsys, "refresh-steps", "--flow", str(discuss)) == (0, "ok: no step record changed\n", "")
-    (discuss / "nodes" / "focus.md").write_text((discuss / "nodes" / "focus.md").read_text() + "\nMore.\n")
-    assert run(capsys, "refresh-steps", "--flow", str(discuss)) == (0, "ok: focus\n", "")
+def test_refresh_steps_reports_what_it_changed(capsys, discuss_repo, discuss, sample, tmp_path, monkeypatch):
+    head_len = len(record(discuss_repo, "focus")["revisions"])
+    assert run(capsys, "refresh-steps", "--flow", str(discuss_repo)) == (0, "ok: no step record changed\n", "")
+    fragment = discuss_repo / "nodes" / "focus.md"
+    original = fragment.read_text()
+    fragment.write_text(original + "\nMore.\n")
+    assert run(capsys, "refresh-steps", "--flow", str(discuss_repo)) == (0, "ok: focus\n", "")
     # Outside the flows checkout a locator is relative to the directory's parent.
-    assert record(discuss, "focus")["revisions"][-1]["prose_locator"]["path"] == "discuss/nodes/focus.md"
+    assert record(discuss_repo, "focus")["revisions"][-1]["prose_locator"]["path"] == "discuss/nodes/focus.md"
+    assert len(record(discuss_repo, "focus")["revisions"]) == head_len + 1
+
+    # Editing again before commit replaces the uncommitted revision instead of appending.
+    fragment.write_text(original + "\nFinal wording.\n")
+    assert run(capsys, "refresh-steps", "--flow", str(discuss_repo)) == (0, "ok: focus\n", "")
+    assert len(record(discuss_repo, "focus")["revisions"]) == head_len + 1
+
+    # Outside a git work tree refresh fails clearly on stderr and writes nothing.
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.resolve()))
+    (discuss / "nodes" / "focus.md").write_text((discuss / "nodes" / "focus.md").read_text() + "\nOutside.\n")
+    before = (discuss / "steps" / "focus.json").read_bytes()
+    code, out, err = run(capsys, "refresh-steps", "--flow", str(discuss))
+    assert (code, out) == (1, "") and "git work tree" in err
+    assert (discuss / "steps" / "focus.json").read_bytes() == before
+
     assert run(capsys, "refresh-steps", "--flow", str(sample)) == (
         1, "flow sample keeps no step records: no profile requires them\n", "")
 

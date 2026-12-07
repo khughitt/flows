@@ -221,31 +221,49 @@ def test_check_rejects_duplicate_atom_ids(task_flow, graph):
     assert any("duplicate atom_id" in p for p in check.problems(task_flow))
 
 
-def test_fragment_refresh_preserves_event_and_records_new_revision(task_flow, tmp_path):
-    path = task_flow / "steps" / "captured.json"
-    before = sidecar(task_flow, "captured")
+def test_fragment_refresh_preserves_event_and_records_new_revision(task_flow, tmp_path, init_git_repo):
+    # Outside a git work tree, refresh fails clearly rather than silently appending.
+    with pytest.raises(ValueError, match="git work tree"):
+        check.refresh_steps(task_flow, tmp_path)
+
+    repo = init_git_repo(tmp_path / "repo")
+    flow_dir = shutil.copytree(TASK_FLOW, repo / "skills" / "flow")
+    path = flow_dir / "steps" / "captured.json"
+    before = sidecar(flow_dir, "captured")
     old = before["revisions"][-1]
     subject = before["events"][0]["subject"]
     subject.update(prose_sha256=old["prose_sha256"], contract_sha256=old["contract_sha256"])
     path.write_text(json.dumps(before))
-    assert check.problems(task_flow) == []
+    assert check.problems(flow_dir) == []
+    subprocess.run(["git", "add", "skills/flow"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "initial task flow"], cwd=repo, check=True)
 
-    prose = task_flow / "nodes" / "captured.md"
-    prose.write_text(prose.read_text() + "\nA new capture rule.\n")
-    assert any("prose_sha256" in p for p in check.problems(task_flow))
-    assert check.refresh_steps(task_flow, tmp_path) == ["captured"]
-    after = sidecar(task_flow, "captured")
+    prose = flow_dir / "nodes" / "captured.md"
+    original = prose.read_text()
+    prose.write_text(original + "\nA new capture rule.\n")
+    assert any("prose_sha256" in p for p in check.problems(flow_dir))
+    assert check.refresh_steps(flow_dir, repo) == ["captured"]
+    after = sidecar(flow_dir, "captured")
     assert after["revisions"][:-1] == before["revisions"]
     assert after["events"] == before["events"]
     assert after["revisions"][-1]["prose_sha256"] != old["prose_sha256"]
-    assert after["revisions"][-1]["inputs_sha256"] == directory.inputs_sha256(task_flow)
-    assert check.refresh_steps(task_flow, tmp_path) == []
-    check.write_skill(task_flow)
-    assert check.problems(task_flow) == []
+    assert after["revisions"][-1]["inputs_sha256"] == directory.inputs_sha256(flow_dir)
+    assert check.refresh_steps(flow_dir, repo) == []
 
-    skill = task_flow / "SKILL.md"
+    # Iterating again before commit replaces the uncommitted revision.
+    prose.write_text(original + "\nA refined capture rule.\n")
+    assert check.refresh_steps(flow_dir, repo) == ["captured"]
+    refined = sidecar(flow_dir, "captured")
+    assert refined["revisions"][:-1] == before["revisions"]
+    assert len(refined["revisions"]) == len(before["revisions"]) + 1
+    assert refined["revisions"][-1]["prose_sha256"] == hashlib.sha256(prose.read_bytes()).hexdigest()
+    assert check.refresh_steps(flow_dir, repo) == []
+    check.write_skill(flow_dir)
+    assert check.problems(flow_dir) == []
+
+    skill = flow_dir / "SKILL.md"
     skill.write_text(skill.read_text() + "\nInstructions outside the manifest.\n")
-    assert any("edited after rendering" in p for p in check.problems(task_flow))
+    assert any("edited after rendering" in p for p in check.problems(flow_dir))
 
 
 def test_check_rejects_dangling_sidecar_references(task_flow):
