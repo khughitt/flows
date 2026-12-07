@@ -2,14 +2,17 @@
 
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
+import shutil
+import sys
 import time
 
 import pytest
 
 from review_fixtures import (
     CODEX_THREAD, FLOW_STATE, REPO, ROUTES_FILE, ROUTES_TREE, SPEC, VERIFIED, attached, fake_relay, file_ref,
-    decide, decisions, findings, pointer_of, ref_for, review_notes, session, submission, tree_of,
+    decide, decisions, executable, findings, pointer_of, ref_for, review_notes, session, submission, tree_of,
     write_input,
 )
 from flows.review.contracts import validate_stored_review
@@ -361,7 +364,8 @@ def test_invalid_relay_admission_leaves_the_task_untouched(scratch, project, cas
     assert scratch.show(checkout, task)["task_revision"] == before
 
 
-def test_a_missing_relayed_commit_is_not_fetched_from_a_promisor_remote(scratch, project):
+@pytest.mark.parametrize("honors_hint", [True, False], ids=["current-git", "ignores-lazy-fetch-hint"])
+def test_a_missing_relayed_commit_is_not_fetched_from_a_promisor_remote(scratch, project, honors_hint):
     checkout, task = project["checkout"], project["task"]
     upstream = scratch.repository("upstream")
     (upstream / "source.py").write_text("external = True\n")
@@ -369,8 +373,22 @@ def test_a_missing_relayed_commit_is_not_fetched_from_a_promisor_remote(scratch,
     scratch.git(checkout, "config", "extensions.partialClone", "origin")
     scratch.git(checkout, "config", "remote.origin.promisor", "true")
     scratch.git(checkout, "config", "remote.origin.url", upstream.as_uri())
+    scratch.git(checkout, "config", "protocol.file.allow", "always")
+    env = scratch.reviewer()
+    if not honors_hint:
+        git = shutil.which("git", path=env["PATH"])
+        wrapper = scratch.root / "git-without-lazy-fetch-hint"
+        wrapper.mkdir()
+        executable(wrapper / "git", f"""#!{sys.executable}
+import os
+import sys
+
+os.environ.pop("GIT_NO_LAZY_FETCH", None)
+os.execv({git!r}, [{git!r}, *sys.argv[1:]])
+""")
+        env["PATH"] = os.pathsep.join((str(wrapper), env["PATH"]))
     path = write_input(scratch, submission(task, "impl", {"commit": commit}))
-    result = scratch.review(checkout, "record", task, path, "--relayed-from", RELAY_SOURCE)
+    result = scratch.review(checkout, "record", task, path, "--relayed-from", RELAY_SOURCE, env=env)
     assert result.returncode == 1 and commit in result.stderr, result.stderr
     assert not review_notes(scratch.show(checkout, task))
     gitdir = Path(scratch.git(checkout, "rev-parse", "--absolute-git-dir"))

@@ -150,7 +150,8 @@ def bind_relayed(task_id: str, commit: str, checkout: Path) -> dict:
     for name in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
                  "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE"):
         env.pop(name, None)
-    env.update(GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1")
+    # Older Git ignores the lazy-fetch hint. An empty allowlist still denies every transport.
+    env.update(GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
     try:
         root = Path(covered_tree.git(checkout, "rev-parse", "--show-toplevel", env=env))
         project = _project(root, checkout)

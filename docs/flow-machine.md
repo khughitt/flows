@@ -304,14 +304,14 @@ schemas reject unknown properties and fields the tool adds. A review is addresse
 
 | Record part | Meaning |
 | --- | --- |
-| artifact | spec or plan: path and sha256, with optional `repo` (the project directory: `records`, the default, or a code checkout) and `commit`; impl: the flow-state fingerprint `tree` |
+| artifact | spec or plan: path and sha256, with optional `repo` (the project directory: `records`, the default, or a code checkout) and `commit`. An ordinary impl submission names the flow-state fingerprint `tree`. A relayed impl submission names a full `commit`. Stored impl refs always contain the covered `tree`. |
 | basis | what the review rests on besides the artifact, such as a plan's approved spec: label, repo, full commit and optional path, stored as given and not checked |
 | verdict / summary | accept or revise; the reviewer's headline paragraph |
 | findings | stable ids, severity critical, important or minor, kind defect or decision; a decision names its decider (user or author), question, options and the reviewer's recommendation with its reason |
 | prior / prior_scope | earlier-round findings rechecked, as `<round>/<id>`, with status and method (executed, read or not-checked) |
 | consequences / limits | what approval adopts; what the reviewer did not run or read |
 | reviewer_claim / regime | what the reviewer says of itself (never projected); stages, process and rubric for the companion note |
-| tool fields | the bound `repository` (`<prefix>:records` or `<prefix>:code`) and Git `blob`, `round`, `input_sha256`, `recorded` (time, self or fallback, the observed recorder) and `reviewer` (credited harness, session, label, limit) |
+| tool fields | the bound `repository` (`<prefix>:records` or `<prefix>:code`) and Git `blob`, `round`, `input_sha256`, `recorded` (time, mode `self`, `fallback` or `relayed`, and the observed recorder) and `reviewer` (credited harness, session, label, limit). Relayed records also store the `source` and `commit` under `recorded.relay`. |
 
 A submitted second round of a plan, whose `consequences` and `limits` are lists and
 whose path starts at the top of the records repository:
