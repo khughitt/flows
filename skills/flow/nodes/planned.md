@@ -11,6 +11,10 @@ its stage. Never write `gate: implementing` on a planned parent (except
 derives it once a child leaves `scoped`. A child whose invalidation changes the
 plan writes `gate: scoped — invalidated: <why>` on the parent too, in the
 parent's record. A done child with no effective gate history blocks adoption.
+A planned leaf without step children is inconsistent: when an approved plan
+settles its work (a milestone with its own branch and review), make it direct
+with `tasks edit <id> --process direct` and a note citing the plan revision; when
+the user chose `planned` for it, a flow-off override is the user's call.
 Finish that parent outside flow. Dropped children neither need gates nor advance
 the parent. If all filed children were dropped, the parent stays planned until
 integration verification.

@@ -45,7 +45,10 @@ edge; an unknown state cancels nothing. Unsuperseded malformed attempts remain
 diagnostics. An all-malformed history is inconsistent, not an untouched record.
 
 A scoped leaf needs process; designed needs a spec link. A planned leaf without
-step children is inconsistent. An implementing leaf must be doing. Verification
+step children is inconsistent: when an approved plan settles that leaf's outcome,
+approach and verification, it is direct (`tasks edit <id> --process direct`, with a
+note citing the plan revision); when the user chose `planned` for that task, a
+flow-off override is the user's call. An implementing leaf must be doing. Verification
 needs a tree token; old notes lacking a verdict can still derive with `no verdict`,
 but the new-write check rejects them. A done record must end with verification
 and a `retro:` note later in note order. Never backfill adoption onto closed work.

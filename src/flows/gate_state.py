@@ -604,7 +604,13 @@ def _transition_problem(record: dict, children: list[dict], pending: ParsedNote,
     if state in ("implementing", "verified"):
         if not children:
             if process != "direct" or status != "doing":
-                return f"{state} requires a direct process and status doing; found process {process or 'unset'}, status {status}"
+                problem = f"{state} requires a direct process and status doing; found process {process or 'unset'}, status {status}"
+                if process == "planned":
+                    problem += (f"; a planned leaf without step children is inconsistent: when an approved plan settles "
+                                f"this leaf's work, run tasks edit {record['id']} --process direct with a note citing "
+                                "the plan revision; if the user chose planned for this task, a flow-off override is "
+                                "the user's call")
+                return problem
         elif process != "planned":
             return f"{state} requires planned process on a parent"
         elif transition == "reopened":
