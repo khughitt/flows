@@ -41,6 +41,13 @@ also refuses, as malformed, a `verified` gate without a `tree:` token or a
 verdict, and a deferred finding that names no open owner (below), all of which
 the derivation still accepts in old records.
 
+An ordinary implementing note starts its detail with the worktree path
+(`gate: implementing <worktree>`). Deferred review reads the first token as
+that path. The pre-write check refuses empty detail or a leading em dash or
+hyphen (exit 3). A reopen back edge can start with its dash and `reopened:`
+marker. Historical implementing notes with empty or dashed detail still parse
+as gates.
+
 For a proposed gate, use `flow-state check <id> "<note>"`. It applies the same
 note checks and then projects the transition on the task and its children. Exit
 0 prints the predicted state, exit 3 names a record refusal, and exit 1 reports

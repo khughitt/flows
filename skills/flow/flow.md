@@ -1,9 +1,17 @@
 One task, a few states, a gate on every transition. Inside a state you choose
 the method; at a gate you produce the artifact, run the check, get the judge's
 verdict, and write the record. Write the manual `scoped` and `implementing`
-gate notes as one command (a separate call starts a shell with `$n` empty):
+gate notes with these forms:
 
-    n="gate: <state> — <evidence>"
+    gate: scoped — <evidence>
+    gate: implementing <worktree>
+    gate: implementing — reopened: <why>
+
+Start ordinary implementing detail with the worktree path. The dashed
+`reopened:` form is the back edge after a failed close. Set the note and run
+the check and write in one shell call:
+
+    n="gate: implementing <worktree>"
     ~/.agents/bin/flow-state check <id> "$n" && tasks note <id> "$n" --stamp
 
 `check` prints the predicted state or the refusal. Keep `` ` ``, `$` and `"` out

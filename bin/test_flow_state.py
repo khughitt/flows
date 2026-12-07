@@ -1490,6 +1490,25 @@ def test_record_check_uses_grammar_then_reads_only_gates(fake_tasks, tmp_path):
     assert missing.returncode == 1 and "tasks show ai-000002" in missing.stderr
 
 
+@pytest.mark.parametrize("detail", ["", " — .worktrees/w", " - .worktrees/w"])
+def test_record_check_refuses_implementing_without_worktree_first(detail):
+    checked = check_cli("ai-000001", f"gate: implementing{detail}")
+    assert checked.returncode == 3
+    assert "gate: implementing <worktree>" in checked.stdout
+
+
+@pytest.mark.parametrize("history,note", [
+    (PARENT_GATES[:1], IMPLEMENTING),
+    ([VERIFIED], REOPEN),
+    ([VERIFIED], REOPEN.replace("—", "--")),
+])
+def test_record_check_projects_worktree_and_reopen_gates(fake_tasks, tmp_path, history, note):
+    exe, put = fake_tasks
+    put(record("doing", "direct", notes=history))
+    checked = run_cli(exe, "check", "ai-000001", note, cwd=tmp_path)
+    assert (checked.returncode, checked.stdout.strip()) == (0, "implementing")
+
+
 def test_record_check_reports_target_and_child_failure(fake_tasks, tmp_path):
     exe, put = fake_tasks
     put(parent(notes=PARENT_GATES[:2]), [child("ai-000002", "done", [])])
