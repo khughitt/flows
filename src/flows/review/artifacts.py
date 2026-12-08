@@ -9,7 +9,7 @@ import subprocess
 
 from flows import flow_state
 
-__all__ = ["BindingError", "StaleTree", "bind_live_file", "bind_revision", "blob_at"]
+__all__ = ["BindingError", "StaleTree", "bind_live_file", "bind_revision", "blob_at", "refuse_input_in_tree"]
 
 
 class BindingError(ValueError):
@@ -137,6 +137,22 @@ def _historical_file(directory, path, commit, checkout):
     except BindingError as error:
         raise BindingError(f"{repository} at {root}, {commit}:{relative}: {error}") from error
     return {"repository": repository, "path": relative, "blob": _blob(root, data)}, data
+
+
+def refuse_input_in_tree(file: Path, checkout: Path) -> None:
+    """A review or decisions document that names a covered tree lives outside it: outside the
+    checkout's repository or on a path Git ignores, since saving it there moves the fingerprint."""
+    root = _git_root(checkout)
+    entry = Path(os.path.abspath(file))
+    # The directory entry (a symlink included) and the file it names: either one in the tree moves it.
+    for path in dict.fromkeys((entry.parent.resolve() / entry.name, file.resolve())):
+        if not path.is_relative_to(root):
+            continue
+        ignored = subprocess.run(["git", "check-ignore", "-q", "--", str(path)], cwd=root, capture_output=True)
+        if ignored.returncode == 1:
+            raise BindingError(f"{file} is inside the covered tree; write it outside the repository or on an ignored path")
+        if ignored.returncode:
+            raise BindingError(f"git check-ignore {path} in {root}: {ignored.stderr.decode(errors='replace').strip()}")
 
 
 def bind_revision(task_id: str, kind: str, ref: dict, checkout: Path) -> dict:

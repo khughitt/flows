@@ -8,7 +8,7 @@ import tempfile
 from flows import flow_state, task_records
 from flows.commands.refusal import Refusal, Usage
 from flows.review import dispatch, identity, render, rounds
-from flows.review.artifacts import BindingError, StaleTree, bind_revision
+from flows.review.artifacts import BindingError, StaleTree, bind_revision, refuse_input_in_tree
 from flows.review.contracts import ContractError, encode, parse_review, validate_stored_review
 
 __all__ = ["ATTEMPTS", "RejectedReview", "record"]
@@ -160,6 +160,10 @@ def record(task_id: str, file: Path, fallback_for: str | None, checkout: Path,
         if dispatch_key is not None:
             raise RejectedReview("--dispatch-key applies to implementation reviews")
         return _record(task_id, submitted, raw, checkout, mode, recorder, reviewer, quiet=quiet)
+    try:
+        refuse_input_in_tree(file, checkout)
+    except BindingError as error:
+        raise Refusal(f"{error}; review not recorded") from error
     evidence = dispatch.band_evidence(task_id, dispatch_key, checkout) if dispatch_key else None
     with dispatch.source(task_id) as (show, pin):
         if dispatch_key is None:
