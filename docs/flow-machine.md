@@ -1,7 +1,7 @@
 # The task flow
 
 Type: protocol, data model; document types 1. This describes task-state derivation,
-the currently unversioned gate exchange, flow format 3, and gate-question, review-record, review-decisions, step-record and stochastic-receipt schema 1. Gate-note
+the currently unversioned gate exchange, flow format 3, and gate-question, review-record, review-decisions and step-record schema 1, and stochastic-receipt schema 2 (schema-1 receipts still validate). Gate-note
 text is currently unversioned; its [grammar](../flow/gate-notes.md) is separate.
 
 See [gate operation](runbooks/typed-gate-live.md), [outcomes](outcomes.md) and
@@ -181,9 +181,22 @@ the base. Before mutation the disposable copy must match the receipt's tree,
 and the target must be a regular file confined to that copy. Git objects that
 the comparison creates stay in temporary storage, including objects from
 submodule comparisons. Discovery, enumeration, fingerprinting, selection, sandbox preparation and
-the baseline and all candidate checks share one wall-time budget (60 seconds
-by default). Choose the narrowest command covering the selected files and time
-one run. Estimate (k + 1) times that run plus headroom for setup and variation.
+the baseline, canary and candidate checks share one wall-time budget (60 seconds
+by default). After a passing baseline, one canary run per distinct file of the
+selected candidates makes that file's copy raise as its first statement (after
+any shebang, encoding line and leading comments) and runs the check. A canary
+that exits 0 (`not_loaded`) shows the check passed without the copy's failure:
+an editable install's `.pth` or a `PYTHONPATH` entry resolves the module outside
+it, the check does not cover the file, or it catches the load failure and exits 0.
+That file's candidates then do not run and record `infra_error`
+naming the file and those causes, never `survived_behavior_change`; a canary
+timeout records its candidates as `timeout`. The receipt's `canaries` array
+records each run's file, `result` (`loaded`, `not_loaded`, `timeout`,
+`infra_error`), exit code and elapsed seconds; `loaded` needs a nonzero exit and
+`not_loaded` exit 0. Choose the narrowest command
+covering the selected files and time one run. Estimate (k + files + 1) times
+that run, files being the distinct files of the selected candidates, plus
+headroom for setup and variation.
 If the estimate exceeds the default, set `--timeout-s` to cover it.
 Record the value in the gate's `--checks`. The receipt stores it
 as `budget.max_seconds`. A timeout before a verified selection
@@ -200,6 +213,10 @@ directory or lies inside a directory the copy omits (`.git`, `.worktrees`, cache
 before anything runs. `bin/flow-graph check-receipt <path>`
 validates a [stochastic-receipt.schema.json](../flow/schemas/stochastic-receipt.schema.json)
 probe receipt (`sha256_ranking_v1` selection, `pool_sha256`, and outcome dispositions).
+In a schema-2 receipt every mutant verdict (killed, passed, survived, equivalent or
+invalid) needs a `loaded` canary for its file, and each canary names one distinct
+file of a chosen candidate. Schema-1 receipts, written before canaries, carry no
+`canaries` field and validate under the earlier rules.
 `bin/flow-graph record-retro --entry <file|-> --helped|--hurt --assessor <label>` records one
 `bin/retros --json` entry (one item of its `retros` array) on the sidecar of the step its
 `retro: [<step>]` tag names; `--step` attributes an untagged retro. Both cite the retro note

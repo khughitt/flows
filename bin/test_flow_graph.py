@@ -1033,6 +1033,186 @@ def test_run_probe_runs_the_check_from_its_cwd(tmp_path):
         assert not bad_out.exists()
 
 
+def test_run_probe_reports_infra_error_when_the_check_imports_outside_the_copy(tmp_path):
+    """A copied virtualenv's editable install names the original source, so the
+    check never loads the mutated copy: report infra_error, never survived."""
+    repo = tmp_path / "repo"
+    env = _init_isolated_git_repo(repo, tmp_path)
+    pkg = repo / "src" / "pkg"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("")
+    mod = pkg / "mod.py"
+    mod.write_text("def f(x):\n    return 0\n")
+    (repo / ".gitignore").write_text(".venv/\n")
+    _git_out(["add", "-A"], repo, env)
+    _git_out(["commit", "-qm", "base"], repo, env)
+    base = _git_out(["rev-parse", "HEAD"], repo, env)
+    mod.write_text("def f(x):\n    if x > 0:\n        return 1\n    return 0\n")
+    _git_out(["add", "-A"], repo, env)
+    _git_out(["commit", "-qm", "guard"], repo, env)
+    tree = _git_out(["write-tree"], repo, env)
+    # An in-tree virtualenv with an editable install: its .pth names the original src.
+    site_dir = repo / ".venv" / "site"
+    site_dir.mkdir(parents=True)
+    (site_dir / "_pkg_editable.pth").write_text(f"{repo / 'src'}\n")
+    check = "import site; site.addsitedir('.venv/site'); import pkg.mod as m; assert m.f(1) == 1"
+
+    def probe(out, *prefix):
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), "run-probe", "--task", "flows-291b93", "--base", base,
+             "--head-tree", tree, "--output", str(out), "--file", "src/pkg/mod.py", "--",
+             *prefix, sys.executable, "-c", check],
+            cwd=repo, env=env, text=True, capture_output=True,
+        )
+
+    out = tmp_path / "outside-receipt.json"
+    r = probe(out)
+    assert r.returncode == 1, r.stderr
+    doc = json.loads(out.read_text())
+    assert [o["result"] for o in doc["outcomes"]] == ["infra_error"]
+    assert doc["schema"] == 2
+    rationale = doc["outcomes"][0]["rationale"]
+    assert "src/pkg/mod.py" in rationale and "editable install" in rationale and "PYTHONPATH" in rationale
+    [canary] = doc["canaries"]
+    assert (canary["file"], canary["result"], canary["exit_code"]) == ("src/pkg/mod.py", "not_loaded", 0)
+    assert canary["elapsed_s"] >= 0
+    problems = fg.check_stochastic_receipt(doc, root=ROOT)
+    assert not any("survived" in p for p in problems), problems
+    assert mod.read_text().startswith("def f(x):\n    if x > 0:")
+    doc["disposition"] = "deferred_with_reason: the check imports the original source"
+    assert fg.check_stochastic_receipt(doc, root=ROOT) == []
+
+    # The report's workaround: the copy's src first on the import path loads the copy.
+    out_ok = tmp_path / "copy-receipt.json"
+    r_ok = probe(out_ok, "env", "PYTHONPATH=src")
+    assert (r_ok.returncode, r_ok.stdout.strip()) == (0, "ok"), r_ok.stderr
+    doc_ok = json.loads(out_ok.read_text())
+    assert [o["result"] for o in doc_ok["outcomes"]] == ["killed"]
+    assert [(c["file"], c["result"]) for c in doc_ok["canaries"]] == [("src/pkg/mod.py", "loaded")]
+    assert doc_ok["canaries"][0]["exit_code"] != 0
+    assert fg.check_stochastic_receipt(doc_ok, root=ROOT) == []
+
+
+def _two_file_guard_repo(tmp_path):
+    repo = tmp_path / "repo"
+    env = _init_isolated_git_repo(repo, tmp_path)
+    for name in ("a.py", "b.py"):
+        (repo / name).write_text("def f(x):\n    return 0\n")
+    _git_out(["add", "-A"], repo, env)
+    _git_out(["commit", "-qm", "base"], repo, env)
+    base = _git_out(["rev-parse", "HEAD"], repo, env)
+    for name in ("a.py", "b.py"):
+        (repo / name).write_text("def f(x):\n    if x > 0:\n        return 1\n    return 0\n")
+    _git_out(["add", "-A"], repo, env)
+    _git_out(["commit", "-qm", "guards"], repo, env)
+    return repo, env, base, _git_out(["write-tree"], repo, env)
+
+
+def test_run_probe_canary_separates_a_file_the_check_does_not_cover(tmp_path):
+    repo, env, base, tree = _two_file_guard_repo(tmp_path)
+    out = tmp_path / "receipt.json"
+    r = subprocess.run(
+        [sys.executable, str(SCRIPT), "run-probe", "--task", "flows-291b93", "--base", base,
+         "--head-tree", tree, "--output", str(out), "--k", "2", "--",
+         sys.executable, "-c", "import a; assert a.f(1) == 1"],
+        cwd=repo, env=env, text=True, capture_output=True,
+    )
+    assert r.returncode == 1, r.stderr
+    doc = json.loads(out.read_text())
+    results = {o["location"]: o["result"] for o in doc["outcomes"]}
+    assert results == {"a.py:2": "killed", "b.py:2": "infra_error"}
+    # One canary per distinct file, in the order the chosen candidates name them.
+    files = list(dict.fromkeys(cid.split(":", 1)[0] for cid in doc["chosen"]))
+    assert [c["file"] for c in doc["canaries"]] == files
+    assert {c["file"]: c["result"] for c in doc["canaries"]} == {"a.py": "loaded", "b.py": "not_loaded"}
+    rationale = next(o["rationale"] for o in doc["outcomes"] if o["location"] == "b.py:2")
+    assert "does not cover b.py" in rationale and "catches the load failure and exits 0" in rationale
+    assert (repo / "a.py").read_text() == (repo / "b.py").read_text()
+
+
+def test_run_probe_canary_timeout_times_out_its_candidates(tmp_path):
+    repo, env, base, tree = _two_file_guard_repo(tmp_path)
+    out = tmp_path / "receipt.json"
+    # The check survives a failed import by hanging: the canary exhausts the budget.
+    check = "import time\ntry:\n    import a\nexcept RuntimeError:\n    time.sleep(30)\nassert a.f(1) == 1\n"
+    r = subprocess.run(
+        [sys.executable, str(SCRIPT), "run-probe", "--task", "flows-291b93", "--base", base,
+         "--head-tree", tree, "--output", str(out), "--k", "2", "--timeout-s", "2", "--file", "a.py",
+         "--", sys.executable, "-c", check],
+        cwd=repo, env=env, text=True, capture_output=True, timeout=10,
+    )
+    assert r.returncode == 1, r.stderr
+    doc = json.loads(out.read_text())
+    assert [(c["file"], c["result"], c["exit_code"]) for c in doc["canaries"]] == [("a.py", "timeout", 124)]
+    [outcome] = doc["outcomes"]
+    assert (outcome["result"], outcome["rationale"]) == ("timeout", "Canary for a.py timed out before its candidates ran")
+    assert doc["status"] == "incomplete"
+
+
+def test_canary_loads_before_any_statement_and_keeps_the_shebang(tmp_path):
+    script = tmp_path / "tool"
+    original = (b"#!/usr/bin/env python3\n# -*- coding: utf-8 -*-\n\"\"\"Doc.\"\"\"\nimport sys\n"
+                b"def main():\n    return 0\nif __name__ == '__main__':\n    sys.exit(main())")
+    script.write_bytes(original)
+    blob = hashlib.sha1(f"blob {len(original)}\0".encode() + original).hexdigest()
+    with fg._canary_probe_file(tmp_path, "tool", blob):
+        planted = script.read_bytes()
+        assert planted.startswith(b"#!/usr/bin/env python3\n# -*- coding: utf-8 -*-\n" + fg.PROBE_CANARY)
+        # Run as a script, a trailing main guard would exit before an appended canary.
+        ran = subprocess.run([sys.executable, str(script)], capture_output=True, text=True)
+        assert ran.returncode == 1 and "flow-probe canary" in ran.stderr
+    assert script.read_bytes() == original
+    comments_only = tmp_path / "empty.py"
+    comments_only.write_bytes(b"# nothing")
+    blob = hashlib.sha1(b"blob 9\0# nothing").hexdigest()
+    with fg._canary_probe_file(tmp_path, "empty.py", blob):
+        assert comments_only.read_bytes() == b"# nothing\n" + fg.PROBE_CANARY
+    assert comments_only.read_bytes() == b"# nothing"
+
+
+def test_canary_and_mutation_refuse_a_copy_that_differs_from_the_covered_blob(tmp_path):
+    target = tmp_path / "m.py"
+    target.write_bytes(b"if x:\n    pass\n")
+    stale = hashlib.sha1(b"blob 3\0old").hexdigest()
+    candidate = {"file": "m.py", "blob": stale, "lineno": 1, "mutated_line": "if False:\n"}
+    for rewrite in (fg._canary_probe_file(tmp_path, "m.py", stale), fg._mutated_probe_file(tmp_path, candidate)):
+        with pytest.raises(ValueError, match="probe target differs from covered blob: m.py"):
+            with rewrite:
+                pass
+    assert target.read_bytes() == b"if x:\n    pass\n"
+
+
+def test_check_receipt_requires_a_loaded_canary_and_accepts_schema_1(tmp_path, monkeypatch):
+    repo, env, base, tree = _two_file_guard_repo(tmp_path)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    receipt = fg.run_probe(task="flows-291b93", base_commit=base, head_tree=tree, files=["a.py"],
+                           command=[sys.executable, "-c", "import a; assert a.f(1) == 1"],
+                           root=repo, max_seconds=30, diff_scope=False)
+    assert fg.check_stochastic_receipt(receipt) == []
+    assert [c["result"] for c in receipt["canaries"]] == ["loaded"]
+
+    def problems(**changes):
+        return fg.check_stochastic_receipt({**receipt, **changes})
+
+    canary = receipt["canaries"][0]
+    assert problems(canaries=[{**canary, "result": "not_loaded", "exit_code": 0}]) == [
+        "outcome 'a.py:2:x > 0': killed requires a loaded canary for 'a.py'"]
+    assert problems(canaries=[]) == ["outcome 'a.py:2:x > 0': killed requires a loaded canary for 'a.py'"]
+    assert "canary for 'a.py' recorded twice" in problems(canaries=[canary, canary])
+    assert problems(canaries=[{**canary, "exit_code": 0}]) == ["canary for 'a.py': loaded requires a nonzero exit"]
+    with_unloaded = [canary, {"file": "b.py", "result": "not_loaded", "exit_code": 1, "elapsed_s": 0.1}]
+    assert "canary for 'b.py': not_loaded requires exit 0" in fg._canary_problems(
+        with_unloaded, receipt["outcomes"] + [{**receipt["outcomes"][0], "location": "b.py:2",
+                                               "result": "infra_error"}])
+    assert problems(canaries=[canary, {**canary, "file": "b.py"}]) == [
+        "canary for 'b.py' names no chosen candidate's file"]
+    without = {k: v for k, v in receipt.items() if k != "canaries"}
+    assert fg.check_stochastic_receipt({**without, "schema": 1}) == []
+    assert fg.check_stochastic_receipt(without)[0].startswith("schema: 'canaries' is a required property")
+    assert problems(schema=1)[0].startswith("schema: ")
+
+
 def test_output_tail_is_bounded_by_lines_and_utf8_bytes():
     assert fg._output_tail("", "") == "(no output)"
     assert fg._output_tail("  \n", "\n") == "(no output)"

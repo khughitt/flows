@@ -310,6 +310,31 @@ def rank_candidates_sha256(seed: str, ordered_candidates: list[str], requested_k
     return [c for _, c in ranked[:effective_k]]
 
 
+PROBE_VERDICTS = ("killed", "passed", "survived_behavior_change", "equivalent_or_redundant", "invalid_mutant")
+
+
+def _canary_problems(canaries: list[dict], outcomes: list[dict]) -> list[str]:
+    """A mutant verdict stands only on a file the check was seen to load."""
+    out: list[str] = []
+    by_file: dict[str, dict] = {}
+    outcome_files = {o["location"].rsplit(":", 1)[0] for o in outcomes}
+    for c in canaries:
+        if c["file"] in by_file:
+            out.append(f"canary for {c['file']!r} recorded twice")
+        elif c["file"] not in outcome_files:
+            out.append(f"canary for {c['file']!r} names no chosen candidate's file")
+        if c["result"] == "loaded" and c["exit_code"] == 0:
+            out.append(f"canary for {c['file']!r}: loaded requires a nonzero exit")
+        elif c["result"] == "not_loaded" and c["exit_code"] != 0:
+            out.append(f"canary for {c['file']!r}: not_loaded requires exit 0")
+        by_file[c["file"]] = c
+    for o in outcomes:
+        rel = o["location"].rsplit(":", 1)[0]
+        if o["result"] in PROBE_VERDICTS and by_file.get(rel, {}).get("result") != "loaded":
+            out.append(f"outcome {o['id']!r}: {o['result']} requires a loaded canary for {rel!r}")
+    return out
+
+
 def check_stochastic_receipt(doc: dict, root: Path = ROOT) -> list[str]:
     """Validate a stochastic-receipt document against schema, digest, ranking, and gate-blocking rules."""
     out: list[str] = []
@@ -362,6 +387,9 @@ def check_stochastic_receipt(doc: dict, root: Path = ROOT) -> list[str]:
     outcome_ids = [o["id"] for o in doc["outcomes"]]
     if outcome_ids != doc["chosen"]:
         out.append(f"outcomes ids {outcome_ids} != chosen {doc['chosen']}")
+
+    if doc["schema"] >= 2:
+        out.extend(_canary_problems(doc["canaries"], doc["outcomes"]))
 
     has_incomplete = False
     for o in doc["outcomes"]:
@@ -645,10 +673,33 @@ def _verify_probe_copy(repo: Path, copy: Path, tree: str, exclude: tuple[str, ..
             raise ValueError("probe copy does not match the covered tree")
 
 
-@contextmanager
 def _mutated_probe_file(sandbox: Path, candidate: dict):
-    """Pin the regular file before mutation and restore through the same descriptor."""
-    rel = candidate["file"]
+    def mutate(original: bytes) -> bytes:
+        lines = original.decode("utf-8").splitlines(keepends=True)
+        lines[candidate["lineno"] - 1] = candidate["mutated_line"]
+        return "".join(lines).encode("utf-8")
+    return _rewritten_probe_file(sandbox, candidate["file"], candidate["blob"], mutate)
+
+
+PROBE_CANARY = b'raise RuntimeError("flow-probe canary")\n'
+
+
+def _canary_probe_file(sandbox: Path, rel: str, blob: str):
+    """Make the copy of rel raise as its first statement, so any load of it fails the check."""
+    def plant(original: bytes) -> bytes:
+        lines = original.splitlines(keepends=True)
+        # After the shebang, encoding cookie and leading comments, before any statement:
+        # a script that exits from a trailing main guard still loads the canary.
+        at = next((i for i, line in enumerate(lines) if not line.startswith(b"#")), len(lines))
+        if at and not lines[at - 1].endswith((b"\n", b"\r")):
+            lines[at - 1] += b"\n"
+        return b"".join(lines[:at]) + PROBE_CANARY + b"".join(lines[at:])
+    return _rewritten_probe_file(sandbox, rel, blob, plant)
+
+
+@contextmanager
+def _rewritten_probe_file(sandbox: Path, rel: str, blob: str, rewrite):
+    """Pin the regular file before rewriting it and restore through the same descriptor."""
     parts = Path(rel).parts
     if not parts or Path(rel).is_absolute() or ".." in parts:
         raise ValueError(f"invalid probe target {rel!r}")
@@ -665,12 +716,11 @@ def _mutated_probe_file(sandbox: Path, candidate: dict):
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise ValueError(f"probe requires a private regular file: {rel}")
         original = handle.read()
-        if hashlib.sha1(f"blob {len(original)}\0".encode() + original).hexdigest() != candidate["blob"]:
+        if hashlib.sha1(f"blob {len(original)}\0".encode() + original).hexdigest() != blob:
             raise ValueError(f"probe target differs from covered blob: {rel}")
-        lines = original.decode("utf-8").splitlines(keepends=True)
-        lines[candidate["lineno"] - 1] = candidate["mutated_line"]
+        rewritten = rewrite(original)
         try:
-            _replace_bytes(handle, "".join(lines).encode("utf-8"))
+            _replace_bytes(handle, rewritten)
             yield
         finally:
             _replace_bytes(handle, original)
@@ -762,16 +812,41 @@ def _probe_cwd(root: Path, value: str) -> str:
     return rel.as_posix()
 
 
+# Schema 2 adds `canaries`; check-receipt still validates schema-1 receipts, which have none.
+PROBE_RECEIPT_SCHEMA = 2
+
+
 def _preparation_timeout(task, base_commit, head_tree, command, cwd_label, requested_k,
                          max_seconds, disposition, phase):
     return {
-        "schema": 1, "kind": "stochastic-receipt", "step": "verified", "task": task,
+        "schema": PROBE_RECEIPT_SCHEMA, "kind": "stochastic-receipt", "step": "verified", "task": task,
         "base_commit": base_commit, "head_tree": head_tree, "command": list(command),
         "environment": {"cwd": cwd_label}, "corpus_basis": None, "mechanism": "randomized_sample",
         "budget": {"requested_k": requested_k, "effective_k": None, "max_seconds": max_seconds,
                    "metered_cost_usd": 0.0},
-        "preparation_timeout": phase, "pool": None, "selection": None, "chosen": [], "outcomes": [],
+        "preparation_timeout": phase, "pool": None, "selection": None, "chosen": [], "canaries": [],
+        "outcomes": [],
         "status": "incomplete", "disposition": disposition,
+    }
+
+
+def _unloaded_canary_outcome(cand: dict, canary: dict, check: str) -> dict:
+    """A candidate in a file whose canary did not show the check loading the copy: no verdict."""
+    rel = canary["file"]
+    if canary["result"] == "not_loaded":
+        result, rationale = "infra_error", (
+            f"Canary for {rel} exited 0: the check passed with the probe copy of {rel} made to raise on "
+            f"load, so no mutant in it can be judged. Likely causes: an editable install (.pth) or "
+            f"PYTHONPATH entry that resolves the module outside the copy, a check that does not cover "
+            f"{rel}, or a check that catches the load failure and exits 0")
+    elif canary["result"] == "timeout":
+        result, rationale = "timeout", f"Canary for {rel} timed out before its candidates ran"
+    else:
+        result, rationale = "infra_error", f"Canary for {rel} could not run the check"
+    return {
+        "id": cand["id"], "location": cand["location"], "mutation": cand["mutation"], "result": result,
+        "test_or_check": check, "exit_code": canary["exit_code"], "elapsed_s": 0.0,
+        "rationale": rationale, "counterexample": None,
     }
 
 
@@ -796,6 +871,7 @@ def run_probe(
     fallback_check = " ".join(command)
 
     outcomes: list[dict] = []
+    canaries: list[dict] = []
     has_incomplete = False
     with tempfile.TemporaryDirectory(prefix="flow-probe-") as tmp_dir_str:
         tmp_dir = Path(tmp_dir_str)
@@ -827,14 +903,13 @@ def run_probe(
             existing_pp = sub_env.get("PYTHONPATH", "")
             sub_env["PYTHONPATH"] = f"{sandbox_dir}{os.pathsep}{existing_pp}" if existing_pp else str(sandbox_dir)
 
-            def run_check(candidate=None):
+            def run_check(rewrite=nullcontext):
                 started = time.monotonic()
                 try:
                     if started < deadline:
                         _verify_probe_copy(root_resolved, sandbox_dir, head_tree, excluded, deadline)
                     if time.monotonic() < deadline:
-                        mutation = _mutated_probe_file(sandbox_dir, candidate) if candidate else nullcontext()
-                        with mutation:
+                        with rewrite():
                             return _run_bounded_command(sandbox_cmd, sandbox_dir / cwd_label, sub_env, deadline)
                 except TimeoutError:
                     pass
@@ -885,10 +960,26 @@ def run_probe(
                         }
                     )
             else:
+                for rel in dict.fromkeys(cand_by_id[cid]["file"] for cid in chosen):
+                    blob = next(cand_by_id[cid]["blob"] for cid in chosen if cand_by_id[cid]["file"] == rel)
+                    try:
+                        rc, _, _, elapsed, timed_out = run_check(lambda: _canary_probe_file(sandbox_dir, rel, blob))
+                        result = "timeout" if timed_out else "not_loaded" if rc == 0 else "loaded"
+                        exit_code = 124 if timed_out else rc
+                    except OSError:
+                        result, exit_code, elapsed = "infra_error", 127, 0.0
+                    canaries.append({"file": rel, "result": result, "exit_code": exit_code, "elapsed_s": elapsed})
+                canary_by_file = {c["file"]: c for c in canaries}
                 for cid in chosen:
                     cand = cand_by_id[cid]
+                    canary = canary_by_file[cand["file"]]
+                    if canary["result"] != "loaded":
+                        has_incomplete = True
+                        outcomes.append(_unloaded_canary_outcome(cand, canary, fallback_check))
+                        continue
                     try:
-                        rc, out_str, err_str, elapsed, timed_out = run_check(cand)
+                        rc, out_str, err_str, elapsed, timed_out = run_check(
+                            lambda: _mutated_probe_file(sandbox_dir, cand))
                         combined = out_str + "\n" + err_str
                         if timed_out:
                             has_incomplete = True
@@ -976,7 +1067,7 @@ def run_probe(
         status = "complete"
 
     return {
-        "schema": 1,
+        "schema": PROBE_RECEIPT_SCHEMA,
         "kind": "stochastic-receipt",
         "task": task,
         "step": "verified",
@@ -1008,6 +1099,7 @@ def run_probe(
         "status": status,
         "disposition": disposition if status == "incomplete" else None,
         "chosen": chosen,
+        "canaries": canaries,
         "outcomes": outcomes,
     }
 
