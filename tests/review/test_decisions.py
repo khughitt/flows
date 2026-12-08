@@ -116,6 +116,18 @@ def test_tree_revisions_must_be_the_working_fingerprint(scratch, project):
     assert refused.returncode == 1 and "fingerprint" in refused.stderr
 
 
+def test_a_tree_decisions_input_inside_the_covered_tree_is_refused(scratch, project):
+    digest = record(scratch, project, "impl")
+    checkout = project["checkout"]
+    inside = checkout / "decisions.json"
+    inside.write_text(json.dumps(decisions(project, "impl", 1, digest, [
+        {"type": "disposition", "finding": "N1", "outcome": "addressed", "why": "Fixed.",
+         "revision": {"tree": tree_of(scratch, checkout)}}])))
+    refused = scratch.review(checkout, "decide", project["task"], "impl", 1, inside)
+    assert refused.returncode == 1
+    assert "inside the covered tree; write it outside the repository or on an ignored path" in refused.stderr
+
+
 def test_a_renamed_records_spec_binds_at_its_commit_in_both_commands(scratch, project):
     records = project["records"]
     commit = scratch.git(records, "rev-parse", "HEAD")

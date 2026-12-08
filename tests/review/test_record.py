@@ -114,6 +114,39 @@ def test_a_first_submission_against_a_moved_tree_is_never_recorded(scratch, proj
     assert "never recorded" in refused.stderr and ROUTES_TREE in refused.stderr
 
 
+def test_an_impl_input_inside_the_covered_tree_is_refused(scratch, project):
+    """An unignored review JSON in the checkout moves the fingerprint it names (flows-912ec0)."""
+    checkout, task = project["checkout"], project["task"]
+    inside = checkout / "review.json"
+    inside.write_text(json.dumps(submission(task, "impl", {"tree": tree_of(scratch, checkout)})))
+    refused = scratch.review(checkout, "record", task, inside)
+    assert refused.returncode == 1
+    assert "inside the covered tree; write it outside the repository or on an ignored path" in refused.stderr
+    assert "never recorded" not in refused.stderr
+    assert review_notes(scratch.show(checkout, task)) == []
+
+
+def test_a_spec_input_inside_the_checkout_is_not_a_covered_tree_question(scratch, project):
+    checkout, task, spec = project["checkout"], project["task"], project["spec"]
+    inside = checkout / "review.json"
+    inside.write_text(json.dumps(submission(task, "spec", file_ref(spec, SPEC))))
+    result = scratch.review(checkout, "record", task, inside)
+    assert result.returncode == 0, result.stderr
+
+
+def test_an_impl_input_on_an_ignored_path_is_recorded(scratch, project):
+    checkout, task = project["checkout"], project["task"]
+    (checkout / ".gitignore").write_text("/.flow/\n")
+    scratch.commit(checkout)
+    (checkout / ".flow").mkdir()
+    tree = tree_of(scratch, checkout)
+    inside = checkout / ".flow" / "review.json"
+    inside.write_text(json.dumps(submission(task, "impl", {"tree": tree})))
+    result = scratch.review(checkout, "record", task, inside)
+    assert result.returncode == 0, result.stderr
+    assert tree_of(scratch, checkout) == tree
+
+
 def test_a_changed_submission_for_the_same_revision_and_session_names_the_first(scratch, project):
     checkout, task, spec = project["checkout"], project["task"], project["spec"]
     document = submission(task, "spec", file_ref(spec, SPEC))

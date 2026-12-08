@@ -8,7 +8,7 @@ import tempfile
 from flows import task_records
 from flows.commands.refusal import Refusal
 from flows.review import decisions, identity, rounds
-from flows.review.artifacts import BindingError, bind_revision, blob_at
+from flows.review.artifacts import BindingError, bind_revision, blob_at, refuse_input_in_tree
 from flows.review.citations import check_citations
 from flows.review.contracts import ContractError, encode, parse_decisions, validate_stored_decisions
 
@@ -89,6 +89,11 @@ def decide(task_id: str, kind: str, round_no: int, file: Path, checkout: Path) -
         document = parse_decisions(raw, (task_id, kind, round_no))
     except ContractError as error:
         raise Refusal(f"{file}: {error}; decisions not recorded") from error
+    if any("tree" in event.get("revision", {}) for event in document["events"]):
+        try:
+            refuse_input_in_tree(file, checkout)
+        except BindingError as error:
+            raise Refusal(f"{error}; decisions not recorded") from error
     input_sha256 = sha256(raw).hexdigest()
     address = f"{task_id} {kind} {round_no}"
     recorder = identity.observe_identity()

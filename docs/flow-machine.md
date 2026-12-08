@@ -373,6 +373,9 @@ stamp, effort included; Claude Code by harness alone; `--fallback-for
 <harness>:<session>` credits that reviewer's bare harness), and finds a retry before
 anything live: a stored record with the same input digest and reviewer session is
 this review, and its pointer is printed even after the draft or tree has changed.
+An impl document saved inside the checkout's repository on a path Git does not ignore
+is refused before the retry check, since saving it there moves the fingerprint it names;
+`decide` refuses the same for a document with a tree revision.
 A first admission binds the revision (exact bytes at a commit, or the live file in its
 own repository; the current fingerprint for impl), refuses a changed submission for
 the same revision and session, computes the round from every writer's reservations,
