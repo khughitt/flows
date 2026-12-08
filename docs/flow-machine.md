@@ -190,8 +190,9 @@ and marks affected and remaining cases as timed out. Both kinds of timeout
 require an explicit disposition and independent review before verification. The repository
 root is the directory run-probe is invoked from; `--cwd DIR` runs the baseline and every
 candidate from that directory of the disposable copy and records it, normalized, as
-`environment.cwd`. A `DIR` that is absolute, resolves outside the root or is not a directory is
-refused before anything runs. `bin/flow-graph check-receipt <path>`
+`environment.cwd`. A `DIR` that is empty or absolute, resolves outside the root, is not a
+directory or lies inside a directory the copy omits (`.git`, `.worktrees`, caches) is refused
+before anything runs. `bin/flow-graph check-receipt <path>`
 validates a [stochastic-receipt.schema.json](../flow/schemas/stochastic-receipt.schema.json)
 probe receipt (`sha256_ranking_v1` selection, `pool_sha256`, and outcome dispositions).
 `bin/flow-graph record-retro --entry <file|-> --helped|--hurt --assessor <label>` records one

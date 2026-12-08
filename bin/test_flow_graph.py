@@ -1015,7 +1015,11 @@ def test_run_probe_runs_the_check_from_its_cwd(tmp_path):
 
     (tmp_path / "outside").mkdir()
     (sub / "escape").symlink_to(tmp_path / "outside")
+    (sub / "__pycache__").mkdir()
     for bad, reason in (
+        ("", "empty"),
+        (".git", "omits"),
+        ("checks/__pycache__", "omits"),
         (str(sub), "relative"),
         ("../outside", "inside the repository root"),
         ("checks/escape", "inside the repository root"),
