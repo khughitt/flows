@@ -53,6 +53,32 @@ def test_shared_records_pin_survives_deleted_file(scratch):
             bind_revision(task, "spec", invalid, checkout)
 
 
+def test_project_relative_paths_name_the_git_root_base(scratch):
+    """A path written from the project directory instead of the repository's Git root (flows-5d005d)."""
+    records = scratch.repository("records")
+    scratch.commit(records)
+    checkout, task = scratch.project("alpha", records=records)
+    file_at(records / "alpha" / "docs" / "spec.md")
+    revision = scratch.commit(records)
+    ref = {"path": "docs/spec.md", "sha256": SHA256}
+    base = f"relative path starts at the Git root {records.resolve()}, where this project's files begin with alpha/"
+    for attempt in (ref, {**ref, "commit": revision}):
+        with pytest.raises(BindingError) as refused:
+            bind_revision(task, "spec", attempt, checkout)
+        assert base in str(refused.value)
+    assert bind_revision(task, "spec", {**ref, "path": "alpha/docs/spec.md", "commit": revision}, checkout)
+
+
+def test_in_tree_relative_miss_adds_no_git_root_hint(scratch):
+    checkout, task = scratch.project("alpha")
+    revision = scratch.commit(checkout)
+    ref = {"path": "missing.md", "sha256": SHA256, "repo": str(checkout)}
+    for attempt in (ref, {**ref, "commit": revision}):
+        with pytest.raises(BindingError) as refused:
+            bind_revision(task, "spec", attempt, checkout)
+        assert "Git root" not in str(refused.value)
+
+
 def test_code_pin_uses_selected_checkout_and_live_uses_own_repository(scratch):
     records = scratch.repository("records")
     scratch.commit(records)

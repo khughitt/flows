@@ -8,7 +8,7 @@ import time
 import pytest
 
 from review_fixtures import (
-    CODEX_THREAD, FLOW_STATE, REPO, ROUTES_FILE, ROUTES_TREE, SPEC, VERIFIED, attached, fake_relay, file_ref,
+    CODEX_THREAD, FLOW_STATE, REPO, ROUTES_FILE, ROUTES_PINNED, ROUTES_TREE, SPEC, VERIFIED, attached, fake_relay, file_ref,
     findings, pointer_of, ref_for, review_notes, session, submission, tree_of,
     write_input,
 )
@@ -91,6 +91,17 @@ def test_a_first_submission_against_a_changed_draft_is_never_recorded(scratch, p
     refused = scratch.review(checkout, "record", task, path)
     assert refused.returncode == 1
     assert "never recorded" in refused.stderr and ROUTES_FILE in refused.stderr
+    assert review_notes(scratch.show(checkout, task)) == []
+
+
+def test_a_commit_pinned_project_relative_path_gets_pin_guidance(scratch, project):
+    checkout, task, records = project["checkout"], project["task"], project["records"]
+    commit = scratch.git(records, "rev-parse", "HEAD")
+    ref = file_ref("docs/specs/design.md", SPEC, repo="records", commit=commit)
+    refused = scratch.review(checkout, "record", task, write_input(scratch, submission(task, "spec", ref)))
+    assert refused.returncode == 1
+    assert "never recorded" in refused.stderr and ROUTES_PINNED in refused.stderr
+    assert ROUTES_FILE not in refused.stderr and "begin with fixture/" in refused.stderr
     assert review_notes(scratch.show(checkout, task)) == []
 
 

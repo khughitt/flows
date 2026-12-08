@@ -304,7 +304,7 @@ schemas reject unknown properties and fields the tool adds. A review is addresse
 
 | Record part | Meaning |
 | --- | --- |
-| artifact | spec or plan: path and sha256, with optional `repo` (the project directory: `records`, the default, or a code checkout) and `commit`; impl: the flow-state fingerprint `tree` |
+| artifact | spec or plan: path and sha256, with optional `repo` (the project directory: `records`, the default, or a code checkout) and `commit`; `path` is absolute or relative to the selected repository's Git root, not the project directory (`<prefix>/docs/...` in a shared `records` repository); impl: the flow-state fingerprint `tree` |
 | basis | what the review rests on besides the artifact, such as a plan's approved spec: label, repo, full commit and optional path, stored as given and not checked |
 | verdict / summary | accept or revise; the reviewer's headline paragraph |
 | findings | stable ids, severity critical, important or minor, kind defect or decision; a decision names its decider (user or author), question, options and the reviewer's recommendation with its reason |

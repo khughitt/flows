@@ -19,8 +19,8 @@ class RejectedReview(Refusal):
 
 ATTEMPTS = 3
 ROUTES = {
-    "spec": "pin the reviewed revision by commit, or review the current revision",
-    "plan": "pin the reviewed revision by commit, or review the current revision",
+    "file": "pin the reviewed revision by commit, or review the current revision",
+    "pinned": "correct the pinned commit and path so they name the reviewed bytes, or review the current revision",
     "impl": "rerun from a checkout whose flow-state fingerprint matches the reviewed tree, "
             "if that tree can be reproduced, or review the current tree",
 }
@@ -48,7 +48,8 @@ def _bind(task_id, kind, ref, checkout):
         return bind_revision(task_id, kind, ref, checkout)
     except BindingError as error:
         refusal = RejectedReview if isinstance(error, StaleTree) else Refusal
-        raise refusal(f"{error}. This review was never recorded: {ROUTES[kind]}") from error
+        route = "impl" if kind == "impl" else "pinned" if "commit" in ref else "file"
+        raise refusal(f"{error}. This review was never recorded: {ROUTES[route]}") from error
 
 
 def _revision(bound):
