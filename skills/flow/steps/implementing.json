@@ -189,9 +189,9 @@
       }
     },
     {
-      "prose_sha256": "ebcba9c807cc22ec14e5ade7c5144c894c1a317dc3c037e1d4eeb150e5ef401c",
+      "prose_sha256": "b35aaf1dd2c0bc022a0cee47c15206486079ebcf15f2e33bfaeb5d91680371bf",
       "contract_sha256": "042c940af492a187324302a3a2530e30137d05303a227855b1fe971a8d8bd12b",
-      "inputs_sha256": "e0bbfaab0dfd917b1b0ddbb63fed96267958102022c29efa304d60ae1372259b",
+      "inputs_sha256": "d44f0bf88ebb43b146e4a7154155745f757b05de2d071707bd5893ebdea27300",
       "prose_locator": {
         "kind": "git",
         "owner": "flows",

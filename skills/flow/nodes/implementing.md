@@ -64,8 +64,8 @@ Non-Python changes use targeted manual breaks.
 `~/.agents/bin/flow-graph run-probe --task <id> --base <base-sha> --head-tree <f> --output <dir>/stochastic-receipt.json [--file <rel-path> ...] [--timeout-s <seconds>] -- <test-cmd>`
 (defaults: k 3, 60 s, `$0.00`). Choose the narrowest focused command covering
 the selected files, using a `-k` filter where it preserves coverage. Time one
-run. If the baseline and k candidates would exceed 60 s, size `--timeout-s`
-at about (k + 1) times that run plus headroom for setup and variation. Name
+run. Estimate (k + 1) times that run plus headroom for setup and variation.
+If the estimate exceeds 60 s, set `--timeout-s` to cover it. Name
 the value in `--checks`; the receipt records `budget.max_seconds`.
 Triage, then `check-receipt <receipt>`. Empty pool:
 `not-applicable`. Give equivalent or invalid mutants a rationale. Kill
