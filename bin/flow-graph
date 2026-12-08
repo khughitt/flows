@@ -513,6 +513,9 @@ def _extract_failing_check(output: str, fallback: str) -> str:
 PROBE_OUTPUT_TAIL_LINES = 12
 PROBE_OUTPUT_TAIL_BYTES = 1200
 
+# Directory names the disposable probe copy leaves out of the checkout.
+PROBE_COPY_OMITS = (".git", ".worktrees", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache")
+
 
 def _output_tail(stdout: str, stderr: str) -> str:
     """Last non-blank lines of stdout then stderr, joined on one line, capped in lines and UTF-8 bytes."""
@@ -710,8 +713,8 @@ def _prepare_probe(scratch, deadline, root, files, base_commit, head_tree, diff_
         pending.rename(scratch / "selected.json")
         if chosen:
             (scratch / "excluded.json").write_text(json.dumps(state_command.excluded(root)))
-            shutil.copytree(root, scratch / "tree", symlinks=True, ignore=shutil.ignore_patterns(
-                ".git", ".worktrees", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"))
+            shutil.copytree(root, scratch / "tree", symlinks=True,
+                            ignore=shutil.ignore_patterns(*PROBE_COPY_OMITS))
     except Exception as error:
         (scratch / "error").write_text(str(error))
         raise SystemExit(1) from None
@@ -740,6 +743,23 @@ def _wait_for_preparation(scratch, deadline, *args) -> bool:
             worker.kill()
         worker.join()
         worker.close()
+
+
+def _probe_cwd(root: Path, value: str) -> str:
+    """Return --cwd as a normalized directory relative to root, or raise ValueError."""
+    if not value:
+        raise ValueError(f"--cwd {value!r} is empty; pass . for the repository root")
+    if Path(value).is_absolute():
+        raise ValueError(f"--cwd {value!r} must be relative to the repository root")
+    target = (root / value).resolve()
+    if not target.is_relative_to(root):
+        raise ValueError(f"--cwd {value!r} must stay inside the repository root {root}")
+    if not target.is_dir():
+        raise ValueError(f"--cwd {value!r} is not a directory under {root}")
+    rel = target.relative_to(root)
+    if omitted := [part for part in rel.parts if part in PROBE_COPY_OMITS]:
+        raise ValueError(f"--cwd {value!r} is inside {omitted[0]}, which the disposable copy omits")
+    return rel.as_posix()
 
 
 def _preparation_timeout(task, base_commit, head_tree, command, cwd_label, requested_k,
@@ -815,7 +835,7 @@ def run_probe(
                     if time.monotonic() < deadline:
                         mutation = _mutated_probe_file(sandbox_dir, candidate) if candidate else nullcontext()
                         with mutation:
-                            return _run_bounded_command(sandbox_cmd, sandbox_dir, sub_env, deadline)
+                            return _run_bounded_command(sandbox_cmd, sandbox_dir / cwd_label, sub_env, deadline)
                 except TimeoutError:
                     pass
                 return None, "", "probe verification deadline expired", round(time.monotonic() - started, 3), True
@@ -1098,6 +1118,11 @@ def _run_probe_cli(rest: list[str]) -> int:
 
     deadline = time.monotonic() + timeout_s
     work_root = Path.cwd().resolve()
+    try:
+        cwd_label = _probe_cwd(work_root, cwd_label)
+    except ValueError as e:
+        print(f"flow-graph: {e}", file=sys.stderr)
+        return 2
     out_path = Path(output).resolve()
     if out_path.is_relative_to(work_root):
         print(

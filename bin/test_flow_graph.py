@@ -566,8 +566,6 @@ def test_enumerate_guard_mutations_and_run_probe_kills_and_restores_files(tmp_pa
             "2",
             "--timeout-s",
             "15",
-            "--cwd",
-            ".worktrees/flows-209eba",
             "--no-git-diff",
             "--file",
             "mod.py",
@@ -976,6 +974,63 @@ def test_run_probe_candidate_infra_exit_carries_output_tail(tmp_path):
     assert outcome["rationale"] == (
         "Check command failed with infrastructure exit 4; output tail: harness refused: guard fixture missing"
     )
+
+
+def test_run_probe_runs_the_check_from_its_cwd(tmp_path):
+    repo = tmp_path / "repo"
+    env = _init_isolated_git_repo(repo, tmp_path)
+    mod = repo / "m.py"
+    mod.write_text("def f(x):\n    return 0\n")
+    sub = repo / "checks"
+    sub.mkdir()
+    # Resolves only from checks/: a relative script path and a relative data file.
+    (sub / "check_m.py").write_text(
+        "import pathlib, m\nassert pathlib.Path('expected.txt').read_text() == '1'\nassert m.f(1) == 1\n"
+    )
+    (sub / "expected.txt").write_text("1")
+    subprocess.run(["git", "add", "."], cwd=repo, env=env, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=repo, env=env, check=True)
+    mod.write_text("def f(x):\n    if x > 0:\n        return 1\n    return 0\n")
+    subprocess.run(["git", "add", "m.py"], cwd=repo, env=env, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "guard"], cwd=repo, env=env, check=True)
+    base_sha = _git_out(["rev-parse", "HEAD~1"], repo, env)
+    head_sha = _git_out(["write-tree"], repo, env)
+
+    def probe(cwd_value, out):
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), "run-probe", "--task", "flows-a0646b", "--base", base_sha,
+             "--head-tree", head_sha, "--output", str(out), "--cwd", cwd_value, "--file", "m.py", "--",
+             sys.executable, "check_m.py"],
+            cwd=repo, env=env, text=True, capture_output=True,
+        )
+
+    out = tmp_path / "cwd-receipt.json"
+    r = probe("./checks/", out)
+    assert (r.returncode, r.stdout.strip()) == (0, "ok"), r.stderr + r.stdout
+    doc = json.loads(out.read_text())
+    assert fg.check_stochastic_receipt(doc, root=ROOT) == []
+    assert doc["status"] == "complete"
+    assert doc["environment"] == {"cwd": "checks"}
+    assert [o["result"] for o in doc["outcomes"]] == ["killed"]
+
+    (tmp_path / "outside").mkdir()
+    (sub / "escape").symlink_to(tmp_path / "outside")
+    (sub / "__pycache__").mkdir()
+    for bad, reason in (
+        ("", "empty"),
+        (".git", "omits"),
+        ("checks/__pycache__", "omits"),
+        (str(sub), "relative"),
+        ("../outside", "inside the repository root"),
+        ("checks/escape", "inside the repository root"),
+        ("missing", "not a directory"),
+        ("checks/expected.txt", "not a directory"),
+    ):
+        bad_out = tmp_path / "bad-cwd-receipt.json"
+        r_bad = probe(bad, bad_out)
+        assert r_bad.returncode == 2, (bad, r_bad.stderr)
+        assert f"--cwd {bad!r}" in r_bad.stderr and reason in r_bad.stderr, (bad, r_bad.stderr)
+        assert not bad_out.exists()
 
 
 def test_output_tail_is_bounded_by_lines_and_utf8_bytes():
