@@ -185,13 +185,15 @@ the baseline, canary and candidate checks share one wall-time budget (60 seconds
 by default). After a passing baseline, one canary run per distinct file of the
 selected candidates makes that file's copy raise as its first statement (after
 any shebang, encoding line and leading comments) and runs the check. A canary
-that exits 0 shows the check never loaded the copy: an editable install's `.pth`
-or a `PYTHONPATH` entry resolves the module outside it, or the check does not
-cover the file. That file's candidates then do not run and record `infra_error`
+that exits 0 (`not_loaded`) shows the check passed without the copy's failure:
+an editable install's `.pth` or a `PYTHONPATH` entry resolves the module outside
+it, the check does not cover the file, or it catches the load failure and exits 0.
+That file's candidates then do not run and record `infra_error`
 naming the file and those causes, never `survived_behavior_change`; a canary
 timeout records its candidates as `timeout`. The receipt's `canaries` array
 records each run's file, `result` (`loaded`, `not_loaded`, `timeout`,
-`infra_error`), exit code and elapsed seconds. Choose the narrowest command
+`infra_error`), exit code and elapsed seconds; `loaded` needs a nonzero exit and
+`not_loaded` exit 0. Choose the narrowest command
 covering the selected files and time one run. Estimate (k + files + 1) times
 that run, files being the distinct files of the selected candidates, plus
 headroom for setup and variation.

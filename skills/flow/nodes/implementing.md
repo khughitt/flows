@@ -72,10 +72,10 @@ Triage, then `check-receipt <receipt>`. Empty pool:
 `not-applicable`. Give equivalent or invalid mutants a rationale. Kill
 `survived_behavior_change` with a new RED → GREEN test before advancing.
 For `timeout` or `infra_error`, set `disposition` to `retried_narrower:` or
-`deferred_with_reason:` before advancing. A canary `infra_error` means the check
-never loaded that file's copy: put the copy's source first on the import path
-(`env PYTHONPATH=src` before the command for a src layout) or cover the file,
-then rerun. In `--checks`, e.g. `stochastic_probe 2/2
+`deferred_with_reason:` before advancing. A `not_loaded` canary (its candidates
+`infra_error`) means the check passed without loading that file's copy: put the
+copy's source first on the import path (`env PYTHONPATH=src` before the command
+for a src layout) or cover the file, then rerun. In `--checks`, e.g. `stochastic_probe 2/2
 complete (1 killed, 1 equivalent_or_redundant, pool e4c321dc)`.
 
 ### Fresh-Context Code Reviewer Prompt

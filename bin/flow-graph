@@ -323,6 +323,10 @@ def _canary_problems(canaries: list[dict], outcomes: list[dict]) -> list[str]:
             out.append(f"canary for {c['file']!r} recorded twice")
         elif c["file"] not in outcome_files:
             out.append(f"canary for {c['file']!r} names no chosen candidate's file")
+        if c["result"] == "loaded" and c["exit_code"] == 0:
+            out.append(f"canary for {c['file']!r}: loaded requires a nonzero exit")
+        elif c["result"] == "not_loaded" and c["exit_code"] != 0:
+            out.append(f"canary for {c['file']!r}: not_loaded requires exit 0")
         by_file[c["file"]] = c
     for o in outcomes:
         rel = o["location"].rsplit(":", 1)[0]
@@ -831,9 +835,10 @@ def _unloaded_canary_outcome(cand: dict, canary: dict, check: str) -> dict:
     rel = canary["file"]
     if canary["result"] == "not_loaded":
         result, rationale = "infra_error", (
-            f"Canary for {rel} exited 0: the check never loaded the probe copy of {rel}, so no mutant "
-            f"in it can be judged. Likely causes: an editable install (.pth) or PYTHONPATH entry that "
-            f"resolves the module outside the copy, or a check that does not cover {rel}")
+            f"Canary for {rel} exited 0: the check passed with the probe copy of {rel} made to raise on "
+            f"load, so no mutant in it can be judged. Likely causes: an editable install (.pth) or "
+            f"PYTHONPATH entry that resolves the module outside the copy, a check that does not cover "
+            f"{rel}, or a check that catches the load failure and exits 0")
     elif canary["result"] == "timeout":
         result, rationale = "timeout", f"Canary for {rel} timed out before its candidates ran"
     else:

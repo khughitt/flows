@@ -1125,7 +1125,8 @@ def test_run_probe_canary_separates_a_file_the_check_does_not_cover(tmp_path):
     files = list(dict.fromkeys(cid.split(":", 1)[0] for cid in doc["chosen"]))
     assert [c["file"] for c in doc["canaries"]] == files
     assert {c["file"]: c["result"] for c in doc["canaries"]} == {"a.py": "loaded", "b.py": "not_loaded"}
-    assert "does not cover b.py" in next(o["rationale"] for o in doc["outcomes"] if o["location"] == "b.py:2")
+    rationale = next(o["rationale"] for o in doc["outcomes"] if o["location"] == "b.py:2")
+    assert "does not cover b.py" in rationale and "catches the load failure and exits 0" in rationale
     assert (repo / "a.py").read_text() == (repo / "b.py").read_text()
 
 
@@ -1199,6 +1200,11 @@ def test_check_receipt_requires_a_loaded_canary_and_accepts_schema_1(tmp_path, m
         "outcome 'a.py:2:x > 0': killed requires a loaded canary for 'a.py'"]
     assert problems(canaries=[]) == ["outcome 'a.py:2:x > 0': killed requires a loaded canary for 'a.py'"]
     assert "canary for 'a.py' recorded twice" in problems(canaries=[canary, canary])
+    assert problems(canaries=[{**canary, "exit_code": 0}]) == ["canary for 'a.py': loaded requires a nonzero exit"]
+    with_unloaded = [canary, {"file": "b.py", "result": "not_loaded", "exit_code": 1, "elapsed_s": 0.1}]
+    assert "canary for 'b.py': not_loaded requires exit 0" in fg._canary_problems(
+        with_unloaded, receipt["outcomes"] + [{**receipt["outcomes"][0], "location": "b.py:2",
+                                               "result": "infra_error"}])
     assert problems(canaries=[canary, {**canary, "file": "b.py"}]) == [
         "canary for 'b.py' names no chosen candidate's file"]
     without = {k: v for k, v in receipt.items() if k != "canaries"}
