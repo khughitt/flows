@@ -8,7 +8,7 @@ import pytest
 from flows.review.contracts import validate_stored_decisions
 from flows.review.decisions import decisions_note
 from review_fixtures import (
-    GRANT, HUMAN, SPEC, attached, decide, decisions, delegated, file_ref, findings, notes,
+    GRANT, HUMAN, ROUTES_PINNED, SPEC, attached, decide, decisions, delegated, file_ref, findings, notes,
     pointer_of, proc_lock_waiters, record, session, tree_of, wait_until, write_input,
 )
 
@@ -73,6 +73,17 @@ def test_changed_input_publishes_a_later_set_and_a_rerun_finds_its_own(scratch, 
     assert again.returncode == 0 and again.stdout.splitlines()[0] == f"already recorded {project['task']} spec 1 set 1"
     fresh = decide(scratch, project, "spec", 1, {**first, "events": [{**first["events"][0], "why": "Again."}]}, "third.json")
     assert fresh.returncode == 1 and "never recorded" in fresh.stderr
+
+
+def test_a_commit_pinned_revision_that_misses_gets_pin_guidance(scratch, project):
+    digest = record(scratch, project)
+    commit = scratch.git(project["records"], "rev-parse", "HEAD")
+    events = [{"type": "disposition", "finding": "N1", "outcome": "addressed", "why": "Done.",
+               "revision": file_ref("docs/specs/design.md", SPEC, repo="records", commit=commit)}]
+    refused = decide(scratch, project, "spec", 1, decisions(project, "spec", 1, digest, events))
+    assert refused.returncode == 1 and "never recorded" in refused.stderr
+    assert ROUTES_PINNED in refused.stderr and "by commit, or decide" not in refused.stderr
+    assert "begin with fixture/" in refused.stderr
 
 
 @pytest.mark.parametrize("change, message", [

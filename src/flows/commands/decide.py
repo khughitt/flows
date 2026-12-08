@@ -17,6 +17,7 @@ __all__ = ["decide"]
 ATTEMPTS = 3
 ROUTES = {
     "file": "pin the revision by commit, or decide on the revision as it is now",
+    "pinned": "correct the pinned commit and path so they name the decided bytes, or decide on the revision as it is now",
     "tree": "record the decisions from a checkout whose flow-state fingerprint matches that tree",
 }
 
@@ -55,7 +56,8 @@ def _bind_events(task_id, kind, events, checkout):
         try:
             target = bind_revision(task_id, "impl" if form == "tree" else kind, revision, checkout)
         except BindingError as error:
-            raise Refusal(f"{error}. This decisions set was never recorded: {ROUTES[form]}") from error
+            route = "pinned" if "commit" in revision else form
+            raise Refusal(f"{error}. This decisions set was never recorded: {ROUTES[route]}") from error
         if form == "file":
             target = {**revision, "path": target["path"], "repository": target["repository"], "blob": target["blob"]}
         bound.append({**event, "revision": target})

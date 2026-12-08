@@ -120,13 +120,24 @@ def _canonical(path):
     return parent.resolve().joinpath(*reversed(rest))
 
 
+def _root_base(path, directory, root):
+    """How a relative `path` is read when the project directory is below the Git root (a
+    detached project in a shared records repository): empty when no hint applies."""
+    directory = directory.resolve()
+    if path.is_absolute() or directory == root or not directory.is_relative_to(root):
+        return ""
+    return (f"; a relative path starts at the Git root {root}, "
+            f"where this project's files begin with {directory.relative_to(root).as_posix()}/")
+
+
 def _historical_file(directory, path, commit, checkout):
     project = _project(directory, checkout)
     root = _git_root(directory)
     repository = _repository(root, project)
     normalized = _canonical(path) if path.is_absolute() else Path(os.path.abspath(root / path))
     if not normalized.is_relative_to(directory.resolve()):
-        raise BindingError(f"{path} is outside {repository} project directory {directory}")
+        raise BindingError(f"{path} is outside {repository} project directory {directory}"
+                           f"{_root_base(path, directory, root)}")
     relative = normalized.relative_to(root).as_posix()
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise BindingError(f"{repository} at {root}: expected a full commit ID for {relative}")
@@ -161,7 +172,10 @@ def bind_revision(task_id: str, kind: str, ref: dict, checkout: Path) -> dict:
         bound["commit"] = ref["commit"]
     else:
         if not path.is_absolute():
-            path = _git_root(directory) / path
+            root = _git_root(directory)
+            if not (root / path).exists() and (hint := _root_base(path, directory, root)):
+                raise BindingError(f"cannot read artifact {path}: no such file at {root / path}{hint}")
+            path = root / path
         bound, data = _live_file(path, checkout)
     digest = sha256(data).hexdigest()
     if digest != ref["sha256"]:
