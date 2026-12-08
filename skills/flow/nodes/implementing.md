@@ -15,7 +15,10 @@ and failure contract. First read `review show <id> --kind impl` and the notes:
 active rounds follow the last gate note. Resolve an incomplete record before a
 new round; finish an earlier-procedure window under that procedure.
 
-1. **Prepare.** Rerun the checks on the tree you will gate, settle every case
+1. **Prepare.** Before dispatching the reviewer, run
+   `git merge-base --is-ancestor <base> HEAD` against the base branch tip.
+   If it has moved ahead, merge it into the task branch without rebasing.
+   Rerun the checks on the tree you will gate, settle every case
    a test names, and sweep for any pattern you fixed in one place. For direct
    work, record 3–5 task-specific failure modes or boundary inputs in Review
    Focus before verification and pin a test to each.
@@ -58,8 +61,13 @@ gate says `review: deferred to <parent-id>`, which is not a review.
 For Python parser, state reducer, validator, CLI contract or store reader
 changes, probe `if`/`elif` guards in regular files in `<f>` (`ast_if_guard_disable_v1`).
 Non-Python changes use targeted manual breaks.
-`~/.agents/bin/flow-graph run-probe --task <id> --base <base-sha> --head-tree <f> --output <dir>/stochastic-receipt.json [--file <rel-path> ...] -- <test-cmd>`
-(k 3, 60 s, `$0.00`). Triage, then `check-receipt <receipt>`. Empty pool:
+`~/.agents/bin/flow-graph run-probe --task <id> --base <base-sha> --head-tree <f> --output <dir>/stochastic-receipt.json [--file <rel-path> ...] [--timeout-s <seconds>] -- <test-cmd>`
+(defaults: k 3, 60 s, `$0.00`). Choose the narrowest focused command covering
+the selected files, using a `-k` filter where it preserves coverage. Time one
+run. If the baseline and k candidates would exceed 60 s, size `--timeout-s`
+at about (k + 1) times that run plus headroom for setup and variation. Name
+the value in `--checks`; the receipt records `budget.max_seconds`.
+Triage, then `check-receipt <receipt>`. Empty pool:
 `not-applicable`. Give equivalent or invalid mutants a rationale. Kill
 `survived_behavior_change` with a new RED → GREEN test before advancing.
 For `timeout` or `infra_error`, set `disposition` to `retried_narrower:` or

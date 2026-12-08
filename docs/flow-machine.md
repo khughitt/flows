@@ -181,7 +181,12 @@ the base. Before mutation the disposable copy must match the receipt's tree,
 and the target must be a regular file confined to that copy. Git objects that
 the comparison creates stay in temporary storage, including objects from
 submodule comparisons. Discovery, enumeration, fingerprinting, selection, sandbox preparation and
-the checks share one wall-time budget. A timeout before a verified selection
+the baseline and all candidate checks share one wall-time budget (60 seconds
+by default). Choose the narrowest command covering the selected files and time
+one run. If the baseline and k candidates would exceed the default, set
+`--timeout-s` to about (k + 1) times that run plus headroom for setup and
+variation. Record the value in the gate's `--checks`. The receipt stores it
+as `budget.max_seconds`. A timeout before a verified selection
 records the phase in `preparation_timeout`. The receipt identifies the requested
 tree, sets the pool, selection and effective sample size to null, and records
 zero executed cases. An empty scan qualifies as `not-applicable` only after
