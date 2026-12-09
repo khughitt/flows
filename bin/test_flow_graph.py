@@ -732,6 +732,11 @@ def test_skill_contains_embedded_templates(graph):
         assert "Git root" in lead
         assert "the saved JSON's path" in prompt and "fenced block" not in prompt
         assert f"--kind {kind}" in instructions[node] and "--fallback-for" in instructions[node]
+    impl = instructions["implementing"].split("### Fresh-Context Code Reviewer Prompt", 1)[1]
+    impl = impl.split("```text", 1)[1].split("```", 1)[0]
+    assert '"kind": "impl"' in impl and "bin/review record <TASK_ID> <JSON_PATH>" in impl
+    assert "<REPORT_PATH>" not in impl
+    assert "the saved JSON's path" in impl and "fenced block" not in impl
     assert "Closure Boundary Check" in instructions["designed"]
     assert "Residual Scope Accounting" in instructions["designed"]
     filing = instructions["designed"].split("file one scoped child", 1)[0]
