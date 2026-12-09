@@ -719,6 +719,14 @@ def test_skill_contains_embedded_templates(graph):
     instructions = instructions_at_nodes(graph)
     assert "### Builder Check Subagent Prompt" in instructions["scoped"]
     assert "### Plan Reviewer Subagent Prompt" in instructions["designed"]
+    for node, heading, kind in (("scoped", "### Builder Check Subagent Prompt", "spec"),
+                                ("designed", "### Plan Reviewer Subagent Prompt", "plan")):
+        prompt = instructions[node].split(heading, 1)[1].split("```text", 1)[1].split("```", 1)[0]
+        assert f'"kind": "{kind}"' in prompt
+        assert "review-record.schema.json" in prompt
+        assert "bin/review record <TASK_ID> <JSON_PATH>" in prompt
+        assert "<REPORT_PATH>" not in prompt
+        assert f"--kind {kind}" in instructions[node] and "--fallback-for" in instructions[node]
     assert "Closure Boundary Check" in instructions["designed"]
     assert "Residual Scope Accounting" in instructions["designed"]
     filing = instructions["designed"].split("file one scoped child", 1)[0]

@@ -55,22 +55,26 @@ leaves the child on its ordinary review route.
   trade-offs, decided contracts, an upfront cost estimate if metered calls
   apply, and builder latitude. Freeze the spec revision and dispatch one
   fresh-context read-only Builder Check subagent before posting the `designed`
-  gate. Attach its report (`files:builder-check-report.md`) and record
-  `review: spec round 1` (so the first human decision via `flow-gate take`
-  writes `round: spec 2`).
+  gate. It publishes its round with `<flows-root>/bin/review record <id>
+  <file>`, which attaches the record and its rendered report and writes the
+  `review: spec round 1` note (so the first human decision via `flow-gate
+  take` writes `round: spec 2`); read it with `review show <id> --kind spec`.
+  If it could not record, record its JSON yourself with `--fallback-for
+  <harness>:<session>` before acting on it.
 - **Residual scope:** When a spec or plan amendment splits or narrows approved
   scope, include a Residual Scope Accounting table (`delivered_here`,
   `transferred_to_open_task`, `deferred_by_ruling`, `dropped_by_user`).
 
 ### Builder Check Subagent Prompt
 
-Dispatch a read-only subagent with no session history:
+Dispatch a subagent with no session history; it changes nothing but its own
+JSON file and the round `review record` writes:
 
 ```text
-You are reviewing a frozen design specification from a builder's perspective before human review.
+You are reviewing a frozen design specification from a builder's perspective before human review, for task <TASK_ID>.
 Read the spec at <SPEC_PATH> (commit/sha256: <SPEC_REV>) and the referenced files/contracts it touches.
 
-Write your full report to <REPORT_PATH> and return a concise summary. Check:
+Check:
 1. Completeness & Feasibility: Can an implementer build this without guessing contracts, schemas, or file boundaries?
 2. Internal Consistency: Do schemas, CLI signatures, state transitions, and worked examples agree?
 3. Scope & Closure Boundary: Does the design separate local code/records delivery from live external qualification or global host activation?
@@ -79,7 +83,7 @@ Write your full report to <REPORT_PATH> and return a concise summary. Check:
    - minor (bounded technical call the author can settle with a recommendation), or
    - user's (genuinely requires human taste, scope, priority, or spend approval).
 
-End with `Verdict: accept` or `Verdict: revise` and finding counts (`important <n>, minor <m>` or `none`).
+Write your review as JSON outside the reviewed checkout in the submitted shape of <FLOWS_ROOT>/flow/schemas/review-record.schema.json (`artifact` `{"kind": "spec", "ref": {"repo": "<SPEC_REPO>", "commit": "<SPEC_COMMIT>", "path": "<SPEC_REPO_PATH>", "sha256": "<SPEC_SHA256>"}}`; findings with severity critical|important|minor and kind defect|decision; a minor or user's builder question is a `decision` finding whose decider is `author` or `user`, an answered one is no finding; `verdict` is `revise` when any finding stands and `accept` when none does; `summary`, `prior` (empty on a first round, else the earlier rounds' findings rechecked), `consequences`, `limits` naming what you did not read or run; omit `round`, `reviewer`, `recorded`, `input_sha256`, `repository`, `blob`). As your last step run `<FLOWS_ROOT>/bin/review record <TASK_ID> <JSON_PATH>` from <CHECKOUT_ABS_PATH>; end with the handoff it prints. If it cannot run, return the JSON in a fenced block, your `<harness>:<session>`, and why.
 ```
 
 ### Human gates through the inbox
