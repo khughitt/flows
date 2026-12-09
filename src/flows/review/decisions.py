@@ -19,7 +19,7 @@ from flows.review.contracts import ContractError, validate_stored_decisions
 
 __all__ = [
     "DecisionSet", "check_adoption_rounds", "check_decisions", "decision_sets", "decisions_note",
-    "finding_history", "next_set", "task_history",
+    "finding_history", "next_set", "recorder_read_warnings", "task_history",
 ]
 
 DECISIONS_FILE = re.compile(r"review-(spec|plan|impl)-([1-9]\d*)-decisions-([1-9]\d*)\.json")
@@ -85,6 +85,36 @@ def _choice_source(event: dict) -> str:
     the recorder's reading of the words, as when a delegate gives none."""
     words = _quoted_words(event)
     return "words" if words is not None and words.strip() == event["choice"].strip() else "recorder"
+
+
+def _one_line(text: str) -> str:
+    return re.sub(r"[\r\n]+", " ", text)
+
+
+def _is_recorder_read(event: dict, user_decided: set[str]) -> bool:
+    return (event["type"] == "decision" and "human" in event
+            and event["finding"] in user_decided and _choice_source(event) == "recorder")
+
+
+def recorder_read_warnings(events: list[dict], record: dict) -> list[str]:
+    """Warning lines for human decisions on user-decided impl findings whose choice is the
+    recorder's reading: allowed by the record contract, refused by flow's verified gate."""
+    if record["artifact"]["kind"] != "impl":
+        return []
+    user_decided = {f["id"] for f in record["findings"]
+                    if f["kind"] == "decision" and f["decision"]["decider"] == "user"}
+    warnings = []
+    for event in events:
+        if not _is_recorder_read(event, user_decided):
+            continue
+        choice = _one_line(event["choice"])
+        words = _one_line(event["human"]["words"])
+        warnings.append(
+            f"warning: {event['finding']}'s choice {choice} is the recorder's reading of the user's "
+            f"words \"{words}\"; flow's verified gate will refuse it — record the user's words as "
+            "the choice, or an option id the user named"
+        )
+    return warnings
 
 
 def _check_adoption(event):

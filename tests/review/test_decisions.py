@@ -305,3 +305,89 @@ def test_the_note_counts_delegated_events_apart():
     assert decisions_note(document, 1, "codex") == (
         "review decisions: spec round 3 set 1 — disposition 1, decision 1, delegated decision 2, "
         "delegated adoption 1; by: codex")
+
+
+SECOND_USER_FINDING = {
+    "id": "N4", "severity": "important", "kind": "decision", "title": "Which output stream?",
+    "body": "Stdout or stderr.",
+    "decision": {"decider": "user", "question": "Where to write?",
+                 "options": [{"id": "opt1", "text": "stderr"}, {"id": "opt2", "text": "stdout"}],
+                 "recommendation": {"option": "opt1", "reason": "Keep stdout machine-readable."}},
+}
+
+
+def test_recorder_read_user_decision_publishes_and_warns_on_stderr(scratch, project):
+    digest = record(scratch, project, "impl", findings=[*findings(), SECOND_USER_FINDING])
+    events = [
+        {"type": "decision", "finding": "N2", "choice": "B",
+         "human": {**HUMAN, "words": "B: Before the base freeze"}},
+        {"type": "decision", "finding": "N4", "choice": "opt1",
+         "human": {**HUMAN, "words": "Line one\nLine two"}},
+    ]
+    document = decisions(project, "impl", 1, digest, events)
+    result = decide(scratch, project, "impl", 1, document)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[0] == f"recorded {project['task']} impl 1 set 1"
+    lines = result.stderr.splitlines()
+    assert len(lines) == 2, result.stderr
+    assert ("N2" in lines[0] and "choice B" in lines[0] and '"B: Before the base freeze"' in lines[0]
+            and "flow's verified gate will refuse it" in lines[0]
+            and "record the user's words as the choice" in lines[0] and "option id" in lines[0])
+    assert ("N4" in lines[1] and "choice opt1" in lines[1] and '"Line one Line two"' in lines[1]
+            and "flow's verified gate will refuse it" in lines[1])
+    retry = decide(scratch, project, "impl", 1, document)
+    assert retry.returncode == 0
+    assert retry.stdout.splitlines()[0] == f"already recorded {project['task']} impl 1 set 1"
+    assert retry.stderr.splitlines() == lines
+
+
+@pytest.mark.parametrize("choice, words", [
+    ("B", "B"),
+    ("B", " B "),
+    ("Please use B.", " Please use B. "),
+])
+def test_words_source_user_decision_emits_no_warning(scratch, project, choice, words):
+    digest = record(scratch, project, "impl")
+    events = [{"type": "decision", "finding": "N2", "choice": choice, "human": {**HUMAN, "words": words}}]
+    result = decide(scratch, project, "impl", 1, decisions(project, "impl", 1, digest, events))
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+
+
+def test_delegated_and_author_decided_decisions_emit_no_warning(scratch, project):
+    digest = record(scratch, project, "impl", findings=[*findings(), AUTHOR_FINDING])
+    events = [
+        by_delegate("N2", "B", words="Please use B."),
+        {"type": "decision", "finding": "N3", "choice": "--fast",
+         "human": {**HUMAN, "words": "Use --fast please."}},
+        {"type": "disposition", "finding": "M1", "outcome": "addressed", "why": "Fixed typo."},
+    ]
+    result = decide(scratch, project, "impl", 1, decisions(project, "impl", 1, digest, events))
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+
+
+def test_spec_round_recorder_read_decision_emits_no_verified_gate_warning(scratch, project):
+    digest = record(scratch, project, "spec")
+    events = [{"type": "decision", "finding": "N2", "choice": "B",
+               "human": {**HUMAN, "words": "B: Before the base freeze"}}]
+    result = decide(scratch, project, "spec", 1, decisions(project, "spec", 1, digest, events))
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+
+
+def test_retry_degrades_cleanly_when_another_review_attachment_is_unreadable(scratch, project):
+    digest = record(scratch, project, "impl")
+    events = [{"type": "decision", "finding": "N2", "choice": "B",
+               "human": {**HUMAN, "words": "B: Before the base freeze"}}]
+    document = decisions(project, "impl", 1, digest, events)
+    first = decide(scratch, project, "impl", 1, document)
+    assert first.returncode == 0, first.stderr
+    broken = scratch.root / "broken" / "review-impl-2.json"
+    broken.parent.mkdir(exist_ok=True)
+    broken.write_text("{not valid json")
+    scratch.tasks(project["checkout"], "attach", project["task"], str(broken))
+    retry = decide(scratch, project, "impl", 1, document)
+    assert retry.returncode == 0, retry.stderr
+    assert retry.stdout.splitlines()[0] == f"already recorded {project['task']} impl 1 set 1"
+    assert "Traceback" not in retry.stderr
