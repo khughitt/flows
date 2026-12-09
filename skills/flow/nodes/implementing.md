@@ -78,6 +78,22 @@ copy's source first on the import path (`env PYTHONPATH=src` before the command
 for a src layout) or cover the file, then rerun. In `--checks`, e.g. `stochastic_probe 2/2
 complete (1 killed, 1 equivalent_or_redundant, pool e4c321dc)`.
 
+The copy is not a Git checkout. When the protected focused recipe or the
+project's fixtures need one (`tt: cannot tell which project ... is in`, or a
+fixture's `git rev-parse` exiting 128 makes the baseline `infra_error`),
+launch the recipe from the task worktree and point it at the copy. The
+baseline must exercise the copy, not the worktree:
+
+    ... -- sh -c 'probe_root=$PWD; cd "<worktree>"; PYTHONPATH="$probe_root/<import root>${PYTHONPATH:+:$PYTHONPATH}" exec just test-one -q "$probe_root/<rel test path>"'
+
+`<import root>` is empty for a flat layout and `src` for a src layout, which
+the copy root alone does not shadow over an editable install. Read `$PWD`
+inside `sh -c`: run-probe runs the command in the copy and remaps absolute
+path arguments into it, so a bare worktree argument would be remapped. With
+`--cwd`, `$PWD` is that directory of the copy: give the import root and test
+path relative to it, or omit `--cwd`. A wrong import root shows as
+`not_loaded` canaries.
+
 ### Fresh-Context Code Reviewer Prompt
 
 ```text
