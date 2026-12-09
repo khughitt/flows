@@ -61,38 +61,74 @@ gate says `review: deferred to <parent-id>`, which is not a review.
 For Python parser, state reducer, validator, CLI contract or store reader
 changes, probe `if`/`elif` guards in regular files in `<f>` (`ast_if_guard_disable_v1`).
 Non-Python changes use targeted manual breaks.
-`~/.agents/bin/flow-graph run-probe --task <id> --base <base-sha> --head-tree <f> --output <dir>/stochastic-receipt.json [--file <rel-path> ...] [--timeout-s <seconds>] -- <test-cmd>`
+`~/.agents/bin/flow-graph run-probe --task <id> --base <base-sha> --head-tree <f> --output <dir>/stochastic-receipt.json [--file <rel-path> ...] [--timeout-s <seconds>] [--uv-cache-dir DIR] -- <test-cmd>`
 (defaults: k 3, 60 s, `$0.00`). Choose the narrowest focused command covering
 the selected files, using a `-k` filter where it preserves coverage. Time one
 run. Estimate (k + files + 1) times that run, files being the distinct files
 of the selected candidates (one canary run each), plus headroom for setup and variation.
 If the estimate exceeds 60 s, set `--timeout-s` to cover it. Name
 the value in `--checks`; the receipt records `budget.max_seconds`.
-Triage, then `check-receipt <receipt>`. Empty pool:
+Triage, then run `check-receipt <receipt>`. An empty pool is
 `not-applicable`. Give equivalent or invalid mutants a rationale. Kill
 `survived_behavior_change` with a new RED → GREEN test before advancing.
 For `timeout` or `infra_error`, set `disposition` to `retried_narrower:` or
-`deferred_with_reason:` before advancing. A `not_loaded` canary (its candidates
-`infra_error`) means the check passed without loading that file's copy: put the
-copy's source first on the import path (`env PYTHONPATH=src` before the command
-for a src layout) or cover the file, then rerun. In `--checks`, e.g. `stochastic_probe 2/2
-complete (1 killed, 1 equivalent_or_redundant, pool e4c321dc)`.
+`deferred_with_reason:` before advancing. A `not_loaded` canary means the
+check passed with a load failure planted. Put the copy's source first on the
+import path, cover the file, or make the check fail on a load error.
+In `--checks`, use a line such as `stochastic_probe 2/2 complete
+(1 killed, 1 equivalent_or_redundant, pool e4c321dc)`.
 
-The copy is not a Git checkout. When the protected focused recipe or the
-project's fixtures need one (`tt: cannot tell which project ... is in`, or a
-fixture's `git rev-parse` exiting 128 makes the baseline `infra_error`),
-launch the recipe from the task worktree and point it at the copy. The
-baseline must exercise the copy, not the worktree:
+The copy holds covered source. When the test recipe needs Git, registration
+or ignored dependencies, launch it from the hydrated task worktree and pass
+absolute test and import paths from the copy. Run the following as an external
+script with `-- sh /path/to/wrapper.sh`. Substitute your worktree, project
+prefix, import root and test file. The example uses the default probe cwd.
+With `--cwd checks`, set `copy=$(cd .. && pwd)` instead. Use the appropriate
+number of parents for a deeper `--cwd`.
 
-    ... -- sh -c 'probe_root=$PWD; cd "<worktree>"; PYTHONPATH="$probe_root/<import root>${PYTHONPATH:+:$PYTHONPATH}" exec just test-one -q "$probe_root/<rel test path>"'
+```sh
+set -eu
+copy=$PWD
+cd "/path/to/task-worktree"
+where=$(tasks where --json)
+prefix=$(printf '%s\n' "$where" | python3 -c '
+import json, sys
+project = json.load(sys.stdin)["project"] or {}
+print(project.get("prefix", "") if project.get("registered") else "")
+')
+test "$prefix" = expected-prefix || {
+    echo "Missing expected project registration in the probe HOME" >&2
+    exit 4
+}
+export PYTHONPATH="$copy/src:$copy"
+exec just test-one "$copy/tests/test_feature.py"
+```
 
-`<import root>` is empty for a flat layout and `src` for a src layout, which
-the copy root alone does not shadow over an editable install. Read `$PWD`
-inside `sh -c`: run-probe runs the command in the copy and remaps absolute
-path arguments into it, so a bare worktree argument would be remapped. With
-`--cwd`, `$PWD` is that directory of the copy: give the import root and test
-path relative to it, or omit `--cwd`. A wrong import root shows as
-`not_loaded` canaries.
+For a recipe like lore's that prepends its own `src`, replace the final
+`exec` line with the following. This preserves the worktree justfile,
+`tt test-one`, the dependency guard, locked interpreter, pytest flags and
+JUnit destination. The replacement is scoped to this invocation.
+
+```sh
+test -x .venv/bin/python || { echo "Missing hydrated worktree .venv" >&2; exit 4; }
+export PROBE_COPY_SRC="$copy/src"
+one_cmd=$(just --evaluate one_cmd)
+patched=$(printf '%s\n' "$one_cmd" | sed 's/PYTHONPATH="src/PYTHONPATH="$PROBE_COPY_SRC/')
+test "$one_cmd" != "$patched" || { echo "Inspect the recipe import prefix" >&2; exit 4; }
+exec just --set one_cmd "$patched" test-one "$copy/tests/test_feature.py"
+```
+
+For uv-based recipes, pass `--uv-cache-dir /absolute/warm-cache` before
+the command separator. Check the named cache and the worktree's pinned
+environment before the sample. For a project recipe like sci's, in its
+`python/` directory, use `uv sync --check --frozen --offline --no-python-downloads`
+to check the existing environment. For an hq-style `uv run --with` recipe,
+require the pinned interpreter and exact dependencies in the named offline
+cache. Run its dependency-resolution preflight offline with those same pins
+before sampling. If a prerequisite is missing, print which one and fail
+the baseline as infrastructure. Provision dependencies outside the probe.
+The runner records the immediate wrapper program and the supplied environment.
+Use the canary to establish that the check exercised the selected copy.
 
 ### Fresh-Context Code Reviewer Prompt
 

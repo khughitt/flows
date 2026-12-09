@@ -1341,6 +1341,114 @@ def test_probe_publishes_receipt_atomically_on_write_failure(tmp_path, monkeypat
     assert list(tmp_path.glob(".previous.json.*")) == []
 
 
+@pytest.mark.parametrize("mode", ["valid", "wrong_import", "caught", "missing_mapping", "missing_environment"])
+def test_probe_protected_recipe_runs_copied_check_in_hydrated_worktree(tmp_path, mode):
+    repo = tmp_path / "source"
+    env = _init_isolated_git_repo(repo, tmp_path)
+    env["AMBIENT_SENTINEL"] = "fixture-only"
+    records = tmp_path / "records"
+    (records / "tasks").mkdir(parents=True)
+    (records / "tasks/.config.toml").write_text(
+        'prefix = "fixture"\nstage = "pre-release"\n[checkout]\n'
+        f'path = {json.dumps(str(repo))}\nkind = "detached"\n')
+    registry = Path(env["XDG_CONFIG_HOME"]) / "tasks/projects.toml"
+    registry.parent.mkdir()
+    if mode != "missing_mapping":
+        registry.write_text(f'[projects]\nfixture = {json.dumps(str(repo))}\n'
+                            f'[records]\nfixture = {json.dumps(str(records))}\n')
+
+    (repo / ".gitignore").write_text(".venv/\n")
+    (repo / ".tt.toml").write_text('automatic_broad = false\nbroad_targets = ["test", "test-fast"]\n')
+    tt = repo / "tt"
+    shutil.copyfile(ROOT / "tools/tt", tt)
+    tt.chmod(0o755)
+    (repo / "justfile").write_text(
+        "set positional-arguments\n"
+        "one_cmd := 'test -x .venv/bin/python && PYTHONPATH=\"src:$PYTHONPATH\" .venv/bin/python'\n"
+        'test-one +args:\n'
+        "    ./tt test-one -- sh -c '{{one_cmd}} \"$@\"' test-one \"$@\"\n"
+    )
+    (repo / "src").mkdir()
+    (repo / "src/guard.py").write_text("def value(flag):\n    if flag:\n        return 1\n    return 0\n")
+    (repo / "checks").mkdir()
+    (repo / "checks/check.py").write_text(
+        "import os, pathlib, sys\n"
+        "assert pathlib.Path(sys.prefix) == pathlib.Path.cwd() / '.venv'\n"
+        "assert pathlib.Path(os.environ['HOME']).joinpath('.config/tasks/projects.toml').is_file()\n"
+        f"assert os.environ['HOME'] != {env['HOME']!r}\n"
+        "assert not pathlib.Path(sys.argv[1], '.venv').exists()\n"
+        "assert 'AMBIENT_SENTINEL' not in os.environ\n"
+        "assert os.environ['UV_OFFLINE'] == '1' and os.environ['UV_PYTHON_DOWNLOADS'] == 'never'\n"
+        "assert pathlib.Path(os.environ['UV_CACHE_DIR']).is_dir()\n"
+        "try:\n    import guard\n"
+        "except RuntimeError:\n"
+        "    if sys.argv[2] == 'caught':\n        sys.exit(0)\n"
+        "    raise\n"
+        "if sys.argv[2] != 'wrong_import':\n"
+        "    assert pathlib.Path(guard.__file__).is_relative_to(pathlib.Path(sys.argv[1]))\n"
+        "assert guard.value(True) == 1\n"
+    )
+    _git_out(["add", "-A"], repo, env)
+    _git_out(["commit", "-qm", "fixture"], repo, env)
+    worktree = tmp_path / "task worktree"
+    _git_out(["worktree", "add", "-q", "--detach", str(worktree)], repo, env)
+    assert Path(_git_out(["rev-parse", "--show-toplevel"], worktree, env)) == worktree
+    assert Path(_git_out(["rev-parse", "--absolute-git-dir"], worktree, env)).is_relative_to(repo)
+    if mode != "missing_environment":
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(worktree / ".venv")],
+                       cwd=worktree, env=env, check=True)
+    cache = tmp_path / "offline cache"
+    cache.mkdir()
+    wrapper = tmp_path / "protected.sh"
+    command_override = (
+        'export PROBE_COPY_SRC="$copy/src"\n'
+        'one_cmd=$(just --evaluate one_cmd)\n'
+        "one_cmd=$(printf '%s\\n' \"$one_cmd\" | sed 's/PYTHONPATH=\"src:/PYTHONPATH=\"$PROBE_COPY_SRC:/')\n"
+        'set -- --set one_cmd "$one_cmd"\n'
+    ) if mode != "wrong_import" else 'set --\n'
+    wrapper.write_text(
+        'set -eu\n'
+        'copy=$(cd .. && pwd)\n'
+        f'cd {shlex.quote(str(worktree))}\n'
+        'where=$(tasks where --json)\n'
+        "project=$(printf '%s\\n' \"$where\" | python3 -c 'import json,sys; "
+        "p=json.load(sys.stdin)[\"project\"] or {}; print(p.get(\"prefix\") if p.get(\"registered\") else \"\")')\n"
+        'test "$project" = fixture || { echo "missing worktree registration for fixture" >&2; exit 4; }\n'
+        'test -x .venv/bin/python || { echo "missing hydrated fixture environment" >&2; exit 4; }\n'
+        'export PYTHONPATH="$copy/src:$copy"\n'
+        + command_override
+        + f'exec just "$@" test-one "$copy/checks/check.py" "$copy" {mode}\n'
+    )
+    output = tmp_path / "receipt.json"
+    command = [
+        sys.executable, str(SCRIPT), "run-probe", "--task", "flows-209eba",
+        "--base", _git_out(["rev-parse", "HEAD"], worktree, env),
+        "--head-tree", _git_out(["write-tree"], worktree, env), "--no-git-diff",
+        "--file", "src/guard.py", "--cwd", "checks", "--output", str(output),
+        "--uv-cache-dir", str(cache), "--disposition", "deferred_with_reason: fixture failure",
+        "--", "sh", str(wrapper),
+    ]
+    result = subprocess.run(command, cwd=worktree, env=env, text=True, capture_output=True)
+    assert output.is_file(), (result.stdout, result.stderr)
+    receipt = json.loads(output.read_text())
+    assert fg.check_stochastic_receipt(receipt) == []
+    baseline = receipt["execution"]["phases"][1]
+    outcome, = receipt["outcomes"]
+    if mode in {"missing_mapping", "missing_environment"}:
+        assert baseline["result"] == "infra_error"
+        assert ("missing worktree registration" if mode == "missing_mapping" else
+                "missing hydrated fixture environment") in outcome["rationale"]
+        return
+    assert receipt["execution"]["registration"]["root"] == str(repo)
+    assert receipt["execution"]["registration"]["records"] == str(records)
+    assert baseline["launch"]["env"]["UV_CACHE_DIR"] == str(cache)
+    assert baseline["result"] == "passed", outcome
+    if mode == "valid":
+        assert (receipt["canaries"][0]["result"], outcome["result"]) == ("loaded", "killed")
+    else:
+        assert (receipt["canaries"][0]["result"], outcome["result"]) == ("not_loaded", "infra_error")
+
+
 def _two_file_guard_repo(tmp_path):
     repo = tmp_path / "repo"
     env = _init_isolated_git_repo(repo, tmp_path)
