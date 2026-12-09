@@ -62,10 +62,35 @@ def test_prose_and_sparse_decisions_round_trip(review):
     assert parse_review(encode(review), TASK) == review
 
 
+def _review_record_example(doc: str) -> str:
+    examples = []
+    for block in re.findall(r"^```json\n(.*?)^```$", doc, re.M | re.S):
+        parsed = json.loads(block)
+        if not isinstance(parsed, dict):
+            raise ValueError(f"expected JSON object fence, got {type(parsed).__name__}")
+        if parsed.get("kind") == "review-record":
+            examples.append(block)
+    (example,) = examples
+    return example
+
+
 def test_documented_example_is_a_valid_submission():
     doc = (Path(__file__).parents[2] / "docs" / "flow-machine.md").read_text()
-    (example,) = re.findall(r"^```json\n(.*?)^```$", doc, re.M | re.S)
+    example = _review_record_example(doc)
     assert parse_review(example.encode(), "demo-a1b2c3")["verdict"] == "revise"
+
+
+@pytest.mark.parametrize("doc, exc, match", [
+    ("```json\n{\"kind\": \"stochastic-receipt\"}\n```\n", ValueError, "not enough values"),
+    ("```json\n{\"kind\": \"review-record\"}\n```\n```json\n{\"kind\": \"review-record\"}\n```\n",
+     ValueError, "too many values"),
+    ("```json\n{\"kind\": \"review-record\"}\n```\n```json\n[1, 2]\n```\n",
+     ValueError, "expected JSON object fence"),
+    ("```json\n{not json\n```\n", json.JSONDecodeError, None),
+])
+def test_documented_example_selector_requires_one_valid_review_record(doc, exc, match):
+    with pytest.raises(exc, match=match):
+        _review_record_example(doc)
 
 
 def test_option_recommendation_resolves_to_listed_id(review):
