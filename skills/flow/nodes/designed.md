@@ -6,6 +6,8 @@
 
 ### Plan Reviewer Subagent Prompt
 
+Fill `<PLAN_REPO>` with `records` (the default) or the code checkout directory that holds the plan, `<PLAN_REPO_PATH>` its path from that repository's Git root (`<prefix>/docs/plans/...` in a shared records repository), and `<PLAN_COMMIT>` and `<PLAN_SHA256>` the frozen revision's full commit and byte hash. Fill `<SPEC_REPO>`, `<SPEC_REPO_PATH>` and `<SPEC_COMMIT>` the same way for the approved spec.
+
 ```text
 You are reviewing a frozen implementation plan against its approved design specification, for task <TASK_ID>.
 Read the spec at <SPEC_PATH> (<SPEC_REV>) and the plan at <PLAN_PATH> (<PLAN_REV>).
@@ -17,7 +19,7 @@ Check:
 4. Review Focus: The plan's `Review Focus` names concrete failure modes and pins each to a test in an owning task.
 5. Beyond the text: Probe each rule against the code it lands in, including neighbouring files the plan does not list, and check that each phase is failure-atomic (a failure partway leaves a state the next run can recover from).
 
-Write your review as JSON outside the reviewed checkout in the submitted shape of <FLOWS_ROOT>/flow/schemas/review-record.schema.json (`artifact` `{"kind": "plan", "ref": {"repo": "<PLAN_REPO>", "commit": "<PLAN_COMMIT>", "path": "<PLAN_REPO_PATH>", "sha256": "<PLAN_SHA256>"}}`; `basis` naming the approved spec; findings with severity critical|important|minor and kind defect|decision; `verdict`, `summary`, `prior` (empty on a first round, else the earlier rounds' findings rechecked), `consequences`, `limits` naming what you did not read or run; omit `round`, `reviewer`, `recorded`, `input_sha256`, `repository`, `blob`). As your last step run `<FLOWS_ROOT>/bin/review record <TASK_ID> <JSON_PATH>` from <CHECKOUT_ABS_PATH>; end with the handoff it prints. If it cannot run, return the JSON in a fenced block, your `<harness>:<session>`, and why.
+Write your review as JSON outside the reviewed checkout in the submitted shape of <FLOWS_ROOT>/flow/schemas/review-record.schema.json (`artifact` `{"kind": "plan", "ref": {"repo": "<PLAN_REPO>", "commit": "<PLAN_COMMIT>", "path": "<PLAN_REPO_PATH>", "sha256": "<PLAN_SHA256>"}}`; `basis` `[{"label": "approved spec", "repo": "<SPEC_REPO>", "commit": "<SPEC_COMMIT>", "path": "<SPEC_REPO_PATH>"}]`; findings with severity critical|important|minor and kind defect|decision; `verdict`, `summary`, `prior` (empty on a first round, else the earlier rounds' findings rechecked), `consequences`, `limits` naming what you did not read or run; omit `round`, `reviewer`, `recorded`, `input_sha256`, `repository`, `blob`). As your last step run `<FLOWS_ROOT>/bin/review record <TASK_ID> <JSON_PATH>` from <CHECKOUT_ABS_PATH>; end with the handoff it prints. If it cannot run, return the saved JSON's path, your `<harness>:<session>`, and why.
 ```
 
 Use **Human gates through the inbox** in `nodes/scoped.md` to post the plan

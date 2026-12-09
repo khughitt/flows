@@ -68,7 +68,12 @@ leaves the child on its ordinary review route.
 ### Builder Check Subagent Prompt
 
 Dispatch a subagent with no session history; it changes nothing but its own
-JSON file and the round `review record` writes:
+JSON file and the round `review record` writes. Fill `<SPEC_REPO>` with
+`records` (the default) or the code checkout directory that holds the spec,
+`<SPEC_REPO_PATH>` its path from that repository's Git root
+(`<prefix>/docs/specs/...` in a shared records repository), and
+`<SPEC_COMMIT>` and `<SPEC_SHA256>` the frozen revision's full commit and byte
+hash.
 
 ```text
 You are reviewing a frozen design specification from a builder's perspective before human review, for task <TASK_ID>.
@@ -83,7 +88,7 @@ Check:
    - minor (bounded technical call the author can settle with a recommendation), or
    - user's (genuinely requires human taste, scope, priority, or spend approval).
 
-Write your review as JSON outside the reviewed checkout in the submitted shape of <FLOWS_ROOT>/flow/schemas/review-record.schema.json (`artifact` `{"kind": "spec", "ref": {"repo": "<SPEC_REPO>", "commit": "<SPEC_COMMIT>", "path": "<SPEC_REPO_PATH>", "sha256": "<SPEC_SHA256>"}}`; findings with severity critical|important|minor and kind defect|decision; a minor or user's builder question is a `decision` finding whose decider is `author` or `user`, an answered one is no finding; `verdict` is `revise` when any finding stands and `accept` when none does; `summary`, `prior` (empty on a first round, else the earlier rounds' findings rechecked), `consequences`, `limits` naming what you did not read or run; omit `round`, `reviewer`, `recorded`, `input_sha256`, `repository`, `blob`). As your last step run `<FLOWS_ROOT>/bin/review record <TASK_ID> <JSON_PATH>` from <CHECKOUT_ABS_PATH>; end with the handoff it prints. If it cannot run, return the JSON in a fenced block, your `<harness>:<session>`, and why.
+Write your review as JSON outside the reviewed checkout in the submitted shape of <FLOWS_ROOT>/flow/schemas/review-record.schema.json (`artifact` `{"kind": "spec", "ref": {"repo": "<SPEC_REPO>", "commit": "<SPEC_COMMIT>", "path": "<SPEC_REPO_PATH>", "sha256": "<SPEC_SHA256>"}}`; findings with severity critical|important|minor and kind defect|decision; a minor or user's builder question is a `decision` finding whose decider is `author` or `user`, an answered one is no finding; `verdict` is `revise` when any finding stands and `accept` when none does; `summary`, `prior` (empty on a first round, else the earlier rounds' findings rechecked), `consequences`, `limits` naming what you did not read or run; omit `round`, `reviewer`, `recorded`, `input_sha256`, `repository`, `blob`). As your last step run `<FLOWS_ROOT>/bin/review record <TASK_ID> <JSON_PATH>` from <CHECKOUT_ABS_PATH>; end with the handoff it prints. If it cannot run, return the saved JSON's path, your `<harness>:<session>`, and why.
 ```
 
 ### Human gates through the inbox
