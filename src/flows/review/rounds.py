@@ -4,11 +4,13 @@ import json
 from pathlib import Path
 import re
 
+from flows import gate_state
 from flows.review.contracts import ContractError, validate_stored_review
 
 __all__ = [
-    "StoredReview", "active_impl_rounds", "changes_round", "gate_binding", "gate_round", "ledger_positions",
-    "markers", "reservation", "review_note_round", "round_reserved", "stored_reviews",
+    "StoredReview", "active_impl_rounds", "changes_round", "gate_binding", "gate_opened", "gate_round",
+    "ledger_positions", "markers", "note_only_impl_round", "reservation", "review_note_round", "round_reserved",
+    "stored_reviews",
 ]
 
 REVIEW_NOTE = re.compile(r"review: (spec|plan|impl) round ([1-9]\d*) — ")
@@ -193,3 +195,24 @@ def active_impl_rounds(show: dict, opened: int) -> dict[int, set[str]]:
         if address and address[0] == "impl":
             rounds.setdefault(address[1], set()).add("note")
     return rounds
+
+
+def gate_opened(notes: list[dict]) -> int:
+    """Where the current gate's window opens: the note after the last well-formed gate."""
+    start = 0
+    for i, n in enumerate(notes):
+        if gate_state.parse_note(n["text"].strip()).kind == "gate":
+            start = i + 1
+    return start
+
+
+def note_only_impl_round(show: dict) -> int | None:
+    """The highest impl round in the current gate window when its only evidence is a
+    `review:` note: no marker, record or pre-cutover verdict (the round `verdict note`
+    refuses as note only). None when the window has no impl round or its highest is
+    evidenced otherwise."""
+    active = active_impl_rounds(show, gate_opened(show["task"].get("notes") or []))
+    if not active:
+        return None
+    highest = max(active)
+    return highest if active[highest] == {"note"} else None
