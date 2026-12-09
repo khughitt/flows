@@ -804,8 +804,14 @@ def _probe_scratch(deadline):
     finally:
         # A cancelled filesystem phase can leave a partial copy. Give
         # removal a small bounded grace once the check deadline is gone.
-        if not _work_until(scratch, max(deadline, time.monotonic() + 0.25), shutil.rmtree, scratch):
-            print(f"flow-graph: probe scratch cleanup expired: {scratch}", file=sys.stderr)
+        try:
+            removed = _work_until(scratch, max(deadline, time.monotonic() + 0.25),
+                                  probe_source.discard, scratch)
+        except (OSError, ValueError) as exc:
+            print(f"flow-graph: probe scratch cleanup failed: {scratch}: {exc}", file=sys.stderr)
+        else:
+            if not removed:
+                print(f"flow-graph: probe scratch cleanup expired: {scratch}", file=sys.stderr)
 
 
 def _make_phase_copy(template: Path, phase: Path) -> None:
@@ -885,7 +891,7 @@ def _phase_filesystem(control, template, phase, command, root, cwd_label, exclud
                 control.recv()
             probe_source.verify_copy(template, phase / "tree")
         finally:
-            shutil.rmtree(phase)
+            probe_source.discard(phase)
     except probe_source.IntegrityError as exc:
         control.send((stage, f"probe integrity check failed: {exc}"))
     except (OSError, ValueError) as exc:

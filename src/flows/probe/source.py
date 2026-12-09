@@ -3,13 +3,32 @@
 import hashlib
 import os
 from pathlib import Path
+import shutil
 import stat
 
-__all__ = ["IntegrityError", "materialize", "verify_copy"]
+__all__ = ["IntegrityError", "discard", "materialize", "verify_copy"]
 
 
 class IntegrityError(ValueError):
     """A check did not leave its covered inputs intact."""
+
+
+def discard(root: Path) -> None:
+    """Delete a private copy, repairing only directory permissions if needed."""
+    try:
+        shutil.rmtree(root)
+    except PermissionError:
+        # A check may leave an ordinary read-only cache. Repair parents
+        # before scanning descendants. Files and symlink targets keep their modes.
+        pending = [root]
+        while pending:
+            path = pending.pop()
+            mode = path.lstat().st_mode
+            if stat.S_ISDIR(mode):
+                if mode & stat.S_IRWXU != stat.S_IRWXU:
+                    path.chmod(mode | stat.S_IRWXU, follow_symlinks=False)
+                pending.extend(path.iterdir())
+        shutil.rmtree(root)
 
 
 def materialize(repo, target, tree, git, entries):

@@ -255,12 +255,19 @@ already observed. A blocked mutant inherits the baseline's child duration
 and status when its baseline fails. A canary-blocked mutant carries the
 canary status with zero elapsed seconds. The top-level outcome exit code can
 use the compatibility sentinel 124 even when the child returned a different
-status. A separate bounded cleanup grace handles interrupted copies.
+status. Bounded cleanup can repair permissions on read-only directories
+inside the disposable copy. A separate bounded grace handles interrupted
+copies. If disposal still fails, the runner reports the remaining scratch
+and preserves available phase evidence.
 
 The launch mapping uses `$COPY`, `$HOME`, `$TMP` and `$BYTECODE` for the
 runner-owned directories. Paths under these roots are normalized at component
 boundaries. The runner normalizes the copied paths in effective argv, cwd and
-resolved program paths. A shell argument remains text. An argv value that
+resolved program paths. The checker compares the final name of each remapped
+absolute path with the request and requires agreement across observed phases
+at the same argv position. Parent directories can differ when the checkout
+was reached through a symlink. The copy root itself has no remapped filename.
+A shell argument remains text. An argv value that
 literally equals `$COPY`, starts with `$COPY/` or starts with `$LITERAL:`
 is escaped by prepending `$LITERAL:`. The original requested command retains
 its literal arguments. External path values retain their spelling. The mapping's SHA-256 covers its UTF-8 JSON with sorted

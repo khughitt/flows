@@ -10,6 +10,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -587,6 +588,45 @@ def test_execution_receipt_rejects_impossible_phase_claims(case, diagnostic):
     elif case == "successful_infrastructure_exit":
         baseline["result"] = "infra_error"
     assert any(diagnostic in p for p in fg.check_stochastic_receipt(doc))
+
+
+@pytest.mark.parametrize("position", [0, 2])
+@pytest.mark.parametrize("case", ["valid_alias", "copy_root", "other_filename", "other_parent", "other_is_absolute"])
+def test_execution_receipt_binds_absolute_remap_across_phases(position, case):
+    doc = _execution_receipt()
+    doc["command"][position] = "/checkout-alias/bin/test_flow_gate.py"
+    launches = [p["launch"] for p in doc["execution"]["phases"] if p["launch"]]
+    for launch in launches:
+        launch["argv"][position] = "$COPY/tests/test_flow_gate.py"
+        if position == 0:
+            launch["resolution"].update(invocation=launch["argv"][0], origin="copy")
+    if case == "valid_alias":
+        assert fg.check_stochastic_receipt(doc) == []
+        return
+    if case == "copy_root":
+        doc["command"][position] = "/checkout-alias"
+        for launch in launches:
+            launch["argv"][position] = "$COPY"
+            if position == 0:
+                launch["resolution"]["invocation"] = "$COPY"
+        problems = fg.check_stochastic_receipt(doc)
+        if position == 0:
+            assert any("launch argv disagrees" in item for item in problems)
+        else:
+            assert problems == []
+        return
+
+    changed = launches[0]
+    changed["argv"][position] = {
+        "other_filename": "$COPY/another_file.py",
+        "other_parent": "$COPY/payload/test_flow_gate.py",
+        "other_is_absolute": doc["command"][position],
+    }[case]
+    if position == 0:
+        changed["resolution"].update(invocation=changed["argv"][0],
+                                     origin="external" if case == "other_is_absolute" else "copy")
+    diagnostic = "launch argv disagrees" if case == "other_filename" else "absolute argv mapping changed"
+    assert any(diagnostic in item for item in fg.check_stochastic_receipt(doc))
 
 
 def test_stochastic_receipt_validates_worked_example_and_empty_pool(tmp_path):
@@ -1675,6 +1715,64 @@ def test_probe_bounds_restoration_and_phase_cleanup(tmp_path, monkeypatch, opera
     timed_out = next(p for p in receipt["execution"]["phases"] if p["result"] == "timeout")
     assert timed_out["stage"] == "verification" and timed_out["child"] is not None
     assert fg.check_stochastic_receipt(receipt) == []
+
+
+def test_probe_discards_read_only_cache_without_following_symlink(tmp_path):
+    repo, env, base, tree = _two_file_guard_repo(tmp_path)
+    external = tmp_path / "external"
+    external.mkdir()
+    (external / "keep").write_text("outside the copy")
+    external.chmod(0o555)
+    code = (
+        "from pathlib import Path; import sys; "
+        "cache = Path('cache'); cache.mkdir(); "
+        "(cache / 'data').write_text('phase data'); "
+        "(cache / 'external').symlink_to(sys.argv[1], target_is_directory=True); "
+        "cache.chmod(0o555); import a; assert a.f(1) == 1"
+    )
+    output = tmp_path / "receipt.json"
+    try:
+        with tempfile.TemporaryDirectory(dir=tmp_path) as scratch:
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), "run-probe", "--task", "flows-209eba", "--base", base,
+                 "--head-tree", tree, "--no-git-diff", "--file", "a.py", "--output", str(output),
+                 "--", sys.executable, "-c", code, str(external)],
+                cwd=repo, env=dict(env, TMPDIR=scratch), capture_output=True, text=True,
+            )
+            assert result.returncode == 0 and output.is_file(), (result.stdout, result.stderr)
+            receipt = json.loads(output.read_text())
+            assert fg.check_stochastic_receipt(receipt) == []
+            assert [o["result"] for o in receipt["outcomes"]] == ["killed"]
+            assert list(Path(scratch).iterdir()) == []
+        assert (external.stat().st_mode & 0o777) == 0o555
+        assert (external / "keep").read_text() == "outside the copy"
+    finally:
+        external.chmod(0o755)
+
+
+def test_probe_retains_phase_receipt_when_disposal_still_fails(tmp_path, monkeypatch, capsys):
+    repo, env, base, tree = _two_file_guard_repo(tmp_path)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    remove = shutil.rmtree
+
+    def blocked(path, *args, **kwargs):
+        if Path(path).name.startswith(("phase-", "flow-probe-")):
+            raise OSError("fixture disposal failure")
+        return remove(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", blocked)
+    with tempfile.TemporaryDirectory(dir=tmp_path) as scratch:
+        monkeypatch.setattr(tempfile, "tempdir", scratch)
+        receipt = fg.run_probe(task="flows-209eba", base_commit=base, head_tree=tree, root=repo,
+                               files=["a.py"], diff_scope=False, command=["true"],
+                               disposition="deferred_with_reason: scratch removal failed")
+        _, baseline, _ = receipt["execution"]["phases"]
+        assert (baseline["stage"], baseline["result"], baseline["child"]["exit_code"]) == (
+            "verification", "infra_error", 0)
+        assert "fixture disposal failure" in receipt["outcomes"][0]["rationale"]
+        assert "scratch cleanup failed" in capsys.readouterr().err
+        assert fg.check_stochastic_receipt(receipt) == []
 
 
 def _two_file_guard_repo(tmp_path):

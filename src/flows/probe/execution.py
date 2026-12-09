@@ -45,13 +45,36 @@ def encode_literal_arg(value: str) -> str:
     return "$LITERAL:" + value if _copy_path(value) or value.startswith("$LITERAL:") else value
 
 
+def _matches_absolute(requested: str, observed: str, *, allow_root: bool = False) -> bool:
+    if requested == observed:
+        return True
+    if observed == "$COPY":
+        return allow_root
+    # A source checkout alias can change the parent components. The
+    # launcher resolves that parent without following the final name.
+    return (_copy_path(observed) and _normalized_path(observed)
+            and PurePosixPath(observed).name == PurePosixPath(posixpath.normpath(requested)).name)
+
+
+def _absolute_mapping_problems(phases: list[dict], command: list[str]) -> list[str]:
+    launches = [phase["launch"] for phase in phases
+                if phase["launch"] and len(phase["launch"]["argv"]) == len(command)]
+    problems = []
+    for index in (i for i, arg in enumerate(command) if arg.startswith("/")):
+        observed = {launch["argv"][index] for launch in launches
+                    if index or "error" not in launch["resolution"]}
+        if len(observed) > 1:
+            problems.append(f"absolute argv mapping changed across phases at position {index}")
+    return problems
+
+
 def _matches_request(launch: dict, command: list[str], cwd: str) -> bool:
     argv = launch["argv"]
     if len(argv) != len(command):
         return False
     for value, observed in zip(command[1:], argv[1:]):
         if observed != encode_literal_arg(value) and not (
-            value.startswith("/") and _copy_path(observed) and _normalized_path(observed)
+            value.startswith("/") and _matches_absolute(value, observed, allow_root=True)
         ):
             return False
     invocation = launch["resolution"].get("invocation")
@@ -60,7 +83,7 @@ def _matches_request(launch: dict, command: list[str], cwd: str) -> bool:
     supplied = invocation or argv[0]
     requested = command[0]
     if requested.startswith("/"):
-        return supplied == requested or _copy_path(supplied)
+        return _matches_absolute(requested, supplied)
     if "/" in requested:
         return _copy_path(supplied) and supplied == posixpath.normpath(posixpath.join(cwd, requested))
     return PurePosixPath(supplied).name == requested
@@ -253,6 +276,7 @@ def check_execution(doc: dict) -> list[str]:
     """Check evidence relationships without consulting Git, the filesystem or the environment."""
     execution = doc["execution"]
     problems = _schedule_problems(doc, execution)
+    problems.extend(_absolute_mapping_problems(execution["phases"], doc["command"]))
     registration = execution["registration"]
     if registration:
         prefix, root, records = (registration[k] for k in ("prefix", "root", "records"))
