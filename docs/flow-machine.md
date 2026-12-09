@@ -175,7 +175,13 @@ After editing the manifest or prose, refresh the records and regenerate the entr
 with `bin/flow-graph skill --flow skills/flow`.
 
 `bin/flow-graph run-probe` executes a bounded `sha256_ranking_v1` Python AST guard-mutation
-probe and writes a receipt outside the covered tree. It selects Python guards from regular-file
+probe and writes a receipt outside the covered tree. Its disposable copy is a plain
+directory copy of the working tree, not a Git checkout: it omits `.git`, `.worktrees`
+and Python caches but keeps untracked files, an in-tree virtualenv included. A test
+command or fixture that needs a Git checkout (a project front door that finds its
+project from the working directory, `git rev-parse`) fails there; the flow skill's
+implementing node gives the route that launches such a command from the worktree
+against the copy. run-probe selects Python guards from regular-file
 blobs in the covered tree, comparing paths and lines with the covered portion of
 the base. Before mutation the disposable copy must match the receipt's tree,
 and the target must be a regular file confined to that copy. Git objects that
