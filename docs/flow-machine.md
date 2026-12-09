@@ -1,7 +1,7 @@
 # The task flow
 
 Type: protocol, data model; document types 1. This describes task-state derivation,
-the currently unversioned gate exchange, flow format 3, and gate-question, review-record, review-decisions and step-record schema 1, and stochastic-receipt schema 2 (schema-1 receipts still validate). Gate-note
+the currently unversioned gate exchange, flow format 3, and gate-question, review-record, review-decisions and step-record schema 1, and stochastic-receipt schema 3 (the reader also accepts versions 1 and 2). Gate-note
 text is currently unversioned; its [grammar](../flow/gate-notes.md) is separate.
 
 See [gate operation](runbooks/typed-gate-live.md), [outcomes](outcomes.md) and
@@ -174,55 +174,347 @@ Each new revision identifies the node fragment, contract and flow inputs.
 After editing the manifest or prose, refresh the records and regenerate the entry
 with `bin/flow-graph skill --flow skills/flow`.
 
-`bin/flow-graph run-probe` executes a bounded `sha256_ranking_v1` Python AST guard-mutation
-probe and writes a receipt outside the covered tree. Its disposable copy is a plain
-directory copy of the working tree, not a Git checkout: it omits `.git`, `.worktrees`
-and Python caches but keeps untracked files, an in-tree virtualenv included. A test
-command or fixture that needs a Git checkout (a project front door that finds its
-project from the working directory, `git rev-parse`) fails there; the flow skill's
-implementing node gives the route that launches such a command from the worktree
-against the copy. run-probe selects Python guards from regular-file
-blobs in the covered tree, comparing paths and lines with the covered portion of
-the base. Before mutation the disposable copy must match the receipt's tree,
-and the target must be a regular file confined to that copy. Git objects that
-the comparison creates stay in temporary storage, including objects from
-submodule comparisons. Discovery, enumeration, fingerprinting, selection, sandbox preparation and
-the baseline, canary and candidate checks share one wall-time budget (60 seconds
-by default). After a passing baseline, one canary run per distinct file of the
-selected candidates makes that file's copy raise as its first statement (after
-any shebang, encoding line and leading comments) and runs the check. A canary
-that exits 0 (`not_loaded`) shows the check passed without the copy's failure:
-an editable install's `.pth` or a `PYTHONPATH` entry resolves the module outside
-it, the check does not cover the file, or it catches the load failure and exits 0.
-That file's candidates then do not run and record `infra_error`
-naming the file and those causes, never `survived_behavior_change`; a canary
-timeout records its candidates as `timeout`. The receipt's `canaries` array
-records each run's file, `result` (`loaded`, `not_loaded`, `timeout`,
-`infra_error`), exit code and elapsed seconds; `loaded` needs a nonzero exit and
-`not_loaded` exit 0. Choose the narrowest command
-covering the selected files and time one run. Estimate (k + files + 1) times
-that run, files being the distinct files of the selected candidates, plus
-headroom for setup and variation.
-If the estimate exceeds the default, set `--timeout-s` to cover it.
-Record the value in the gate's `--checks`. The receipt stores it
-as `budget.max_seconds`. A timeout before a verified selection
-records the phase in `preparation_timeout`. The receipt identifies the requested
-tree, sets the pool, selection and effective sample size to null, and records
-zero executed cases. An empty scan qualifies as `not-applicable` only after
-fingerprint verification. After selection, a timeout retains the actual pool
-and marks affected and remaining cases as timed out. Both kinds of timeout
-require an explicit disposition and independent review before verification. The repository
-root is the directory run-probe is invoked from; `--cwd DIR` runs the baseline and every
-candidate from that directory of the disposable copy and records it, normalized, as
-`environment.cwd`. A `DIR` that is empty or absolute, resolves outside the root, is not a
-directory or lies inside a directory the copy omits (`.git`, `.worktrees`, caches) is refused
-before anything runs. `bin/flow-graph check-receipt <path>`
-validates a [stochastic-receipt.schema.json](../flow/schemas/stochastic-receipt.schema.json)
-probe receipt (`sha256_ranking_v1` selection, `pool_sha256`, and outcome dispositions).
-In a schema-2 receipt every mutant verdict (killed, passed, survived, equivalent or
-invalid) needs a `loaded` canary for its file, and each canary names one distinct
-file of a chosen candidate. Schema-1 receipts, written before canaries, carry no
-`canaries` field and validate under the earlier rules.
+#### Guard-probe execution receipts
+
+`bin/flow-graph run-probe` samples Python AST guard mutations with
+`sha256_ranking_v1` and writes one receipt outside the covered tree. It compares
+the requested `--head-tree` with the current covered fingerprint, including
+uncommitted covered content. A mismatch refuses the run. Selection considers
+regular-file blobs and, by default, guards on lines changed since the base.
+
+The runner builds a pristine template from literal Git blobs, modes, symlinks
+and verified local submodule pins. Git archive substitutions, checkout filters,
+replacement refs and promisor fetching are disabled for materialization. Each
+baseline, distinct-file canary and mutant starts with fresh source, home, temp
+and bytecode directories. Git administration files and ignored content such as
+an untracked `.venv` are absent. The fingerprint excludes `tasks/`, `docs/specs/`
+and `docs/plans/` in unregistered or in-tree projects. Detached and linked
+checkouts keep covered entries at those paths. Fingerprint preparation may
+store blobs and trees in the source repository. Materialization reads those
+objects without adding to the source store.
+
+The canary plants an error at the front of its selected file, after any shebang,
+encoding line and leading comments. `not_loaded` means the check passed with
+the error planted. It may have imported external source, skipped the selected
+file or caught the load error. The candidates for that file receive
+`infra_error`. A canary timeout blocks its candidates with `timeout`. The
+runner checks the planted change before restoring it, then verifies the covered
+inputs against the template. An integrity failure overrides a successful
+baseline, loaded canary or apparent kill. The child exit remains available
+in the execution record. A corrupt baseline blocks the sample and a corrupt
+canary blocks its file. Independent checks start from the pristine template.
+
+Discovery, preparation, checks and post-check verification share the
+`budget.max_seconds` monotonic deadline, which defaults to 60 seconds. The
+origin precedes Git discovery. Select the narrowest command covering the
+sample and estimate the cost of one baseline, one canary per sampled file and
+one run per candidate. Include headroom for preparation and verification.
+A timeout before selection records its stop stage in `preparation_timeout`
+and leaves the pool, selection and effective sample size null. If fingerprinting
+or selection stops on an operational error, `preparation_error` records its
+stage and diagnostic. A stop after selection retains the selected candidates. One preparation phase is
+sufficient for an empty pool, which is `not-applicable` after verification.
+Incomplete receipts need an explicit disposition.
+
+`--cwd DIR` chooses the directory within each copy and records it in
+`environment.cwd`. The default is the copy root. A relative program
+containing a slash resolves from that directory. A bare program searches
+the effective `PATH`. Entries in the checkout move to their copy counterparts
+and ignored checkout directories are dropped. External entries retain their
+spelling and order. An absolute program in the covered checkout moves to the
+copy. An explicitly named ignored executable may use its original absolute
+host path. A missing or excluded program blocks the check. The runner
+preserves the invocation spelling, including a virtualenv's final symlink,
+and records the canonical executable and its SHA-256 separately.
+
+The runner supplies an explicit launch environment. It includes the effective
+`PATH`, private `HOME`, `TMPDIR` and `PYTHONPYCACHEPREFIX`, `LC_ALL=C`,
+`TZ=UTC`, disabled Python bytecode writes, the copy's import roots and
+disabled Git global/system configuration. Ambient credentials, Python paths
+and Git repository overrides are dropped. `--uv-cache-dir DIR` opts into
+the named existing absolute cache and supplies `UV_OFFLINE=1` and
+`UV_PYTHON_DOWNLOADS=never`. The registry under private `HOME` contains only
+the caller's registered project and its routing paths. Use a hydrated task
+worktree for a protected recipe requiring Git or installed dependencies.
+See the [implementing step's wrapper](../skills/flow/nodes/implementing.md#stochastic-probe-stochastic-receipt).
+
+| Evidence | Schema-3 fields |
+| --- | --- |
+| Caller inputs | `task`, `base_commit`, `head_tree`, `command`, `environment.cwd`, requested sample size and time limit |
+| Operator disposition | `disposition`, plus any recorded rationale for manual mutant triage |
+| Selection and observed source | Pool digest, rank and `execution.verified_tree`. The verified tree is null before the covered comparison succeeds |
+| Runner identity | `execution.runner` records procedure version 1, the launcher's source digest and its Python implementation, version and executable |
+| Supplied project context | `execution.registration` names the prefix, routing paths and SHA-256 of the generated registry bytes, or null |
+| Observed phase | `execution.phases` records preparation and check entries, remaining allowance, duration, stop stage and result. Each baseline, canary and mutant has an identity. A blocked phase names its blocker and has null entry and child data |
+| Observed launch | A prepared `launch` records the cwd, effective argv, normalized environment and its digest. `resolution` records a resolved invocation, target and digest or an error. A launched `child` records start offset, duration and actual exit status |
+
+Times are seconds rounded to milliseconds. The checker allows 0.002 seconds
+for comparisons involving independently rounded values. Child time can include
+termination after the deadline. A verification-stage timeout records any child
+already observed. A blocked mutant inherits the baseline's child duration
+and status when its baseline fails. A canary-blocked mutant carries the
+canary status with zero elapsed seconds. The top-level outcome exit code can
+use the compatibility sentinel 124 even when the child returned a different
+status. Bounded cleanup can repair permissions on read-only directories
+inside the disposable copy. A separate bounded grace handles interrupted
+copies. If disposal still fails, the runner reports the remaining scratch
+and preserves available phase evidence.
+
+The launch mapping uses `$COPY`, `$HOME`, `$TMP` and `$BYTECODE` for the
+runner-owned directories. Paths under these roots are normalized at component
+boundaries. The runner normalizes the copied paths in effective argv, cwd and
+resolved program paths. The checker compares the final name of each remapped
+absolute path with the request and requires agreement across observed phases
+at the same argv position. Parent directories can differ when the checkout
+was reached through a symlink. The copy root itself has no remapped filename.
+A shell argument remains text. An argv value that
+literally equals `$COPY`, starts with `$COPY/` or starts with `$LITERAL:`
+is escaped by prepending `$LITERAL:`. The original requested command retains
+its literal arguments. External path values retain their spelling. The mapping's SHA-256 covers its UTF-8 JSON with sorted
+keys, no separator whitespace and unescaped Unicode. Wrapper identity covers
+the immediate executable and the supplied arguments. A cache path identifies
+its location and settings. Future outcomes also depend on the actual cache
+contents, wrapper internals, and other external state the command uses.
+
+`bin/flow-graph check-receipt <path>` validates the structure, deterministic
+selection, outcomes and phase relationships offline. Version 2 needs a loaded
+canary for each file whose mutant received a verdict. Version 1 predates
+canaries. Both keep their historical validation and disposition rules, including
+receipts from live corpus sampling. Checkers can establish consistency with the
+recorded inputs and observations. They cannot establish how a wrapper resolves its
+own tools. [Receipt schema](../flow/schemas/stochastic-receipt.schema.json)
+
+The example records a synthetic probe of one guard. The displayed environment
+digest matches the launch mapping.
+
+```json
+{
+  "schema": 3,
+  "kind": "stochastic-receipt",
+  "step": "verified",
+  "task": "example-000001",
+  "base_commit": "85716170a0c9c95fcbbde354720a810683f682dd",
+  "head_tree": "7bfa2d342957a528e0139a7c3cad069cb6264c3d",
+  "corpus_basis": null,
+  "mechanism": "randomized_sample",
+  "pool": {
+    "kind": "guard_mutations",
+    "rule": "ast_if_guard_disable_v1: single-line Python AST if/elif guard condition replaced with False",
+    "ordered_candidates": [
+      "guard.py:2:flag"
+    ],
+    "ordered_candidates_ref": null,
+    "pool_sha256": "c96f6131e11d6fbc8bbc678dcb75c6a6d319213116256f1c16006bb850055020"
+  },
+  "budget": {
+    "requested_k": 3,
+    "effective_k": 1,
+    "max_seconds": 60,
+    "metered_cost_usd": 0.0
+  },
+  "selection": {
+    "algorithm": "sha256_ranking_v1",
+    "seed": "example-000001:7bfa2d342957a528e0139a7c3cad069cb6264c3d:c96f6131e11d6fbc8bbc678dcb75c6a6d319213116256f1c16006bb850055020",
+    "requested_k": 3,
+    "effective_k": 1
+  },
+  "command": [
+    "/usr/bin/python3",
+    "-c",
+    "import guard; assert guard.value(True) == 1"
+  ],
+  "environment": {
+    "cwd": "."
+  },
+  "status": "complete",
+  "disposition": null,
+  "chosen": [
+    "guard.py:2:flag"
+  ],
+  "canaries": [
+    {
+      "file": "guard.py",
+      "result": "loaded",
+      "exit_code": 1,
+      "elapsed_s": 0.198
+    }
+  ],
+  "outcomes": [
+    {
+      "id": "guard.py:2:flag",
+      "location": "guard.py:2",
+      "mutation": {
+        "before": "if flag:",
+        "after": "if False:"
+      },
+      "test_or_check": "/usr/bin/python3 -c import guard; assert guard.value(True) == 1",
+      "rationale": null,
+      "counterexample": null,
+      "result": "killed",
+      "exit_code": 1,
+      "elapsed_s": 0.195
+    }
+  ],
+  "execution": {
+    "runner": {
+      "name": "flow-graph",
+      "procedure": 1,
+      "source_sha256": "7d5b26ef22a16e7a2e50cf1686222012fa5ea7b11a666eb88ae7a061742a77b2",
+      "python": {
+        "implementation": "CPython",
+        "version": "3.14.10",
+        "executable": "/usr/bin/python3"
+      }
+    },
+    "verified_tree": "7bfa2d342957a528e0139a7c3cad069cb6264c3d",
+    "registration": null,
+    "budget_rule": "shared_monotonic_deadline",
+    "phases": [
+      {
+        "kind": "preparation",
+        "subject": null,
+        "start_s": 0,
+        "remaining_s": 60.0,
+        "duration_s": 0.049,
+        "stage": "complete",
+        "result": "ready",
+        "blocker": null,
+        "launch": null,
+        "child": null
+      },
+      {
+        "kind": "baseline",
+        "subject": null,
+        "start_s": 0.05,
+        "remaining_s": 59.95,
+        "duration_s": 0.046,
+        "stage": "complete",
+        "result": "passed",
+        "blocker": null,
+        "launch": {
+          "cwd": "$COPY",
+          "argv": [
+            "/usr/bin/python3",
+            "-c",
+            "import guard; assert guard.value(True) == 1"
+          ],
+          "env": {
+            "PATH": "/usr/bin:/bin",
+            "HOME": "$HOME",
+            "TMPDIR": "$TMP",
+            "TZ": "UTC",
+            "LC_ALL": "C",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPYCACHEPREFIX": "$BYTECODE",
+            "PYTHONPATH": "$COPY",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_NOSYSTEM": "1"
+          },
+          "env_sha256": "57149532feb88b7d4eab67c6b738c481e04d3f9d52c5c0ec887201ca5685c05a",
+          "resolution": {
+            "invocation": "/usr/bin/python3",
+            "target": "/usr/bin/python3.14",
+            "sha256": "2f02aa4f93265e0ad19d8ffaaef9703d515921c14474a451b8e2d83c583ca233",
+            "origin": "external"
+          }
+        },
+        "child": {
+          "start_s": 0.062,
+          "duration_s": 0.027,
+          "exit_code": 0
+        }
+      },
+      {
+        "kind": "canary",
+        "subject": "guard.py",
+        "start_s": 0.096,
+        "remaining_s": 59.904,
+        "duration_s": 0.218,
+        "stage": "complete",
+        "result": "loaded",
+        "blocker": null,
+        "launch": {
+          "cwd": "$COPY",
+          "argv": [
+            "/usr/bin/python3",
+            "-c",
+            "import guard; assert guard.value(True) == 1"
+          ],
+          "env": {
+            "PATH": "/usr/bin:/bin",
+            "HOME": "$HOME",
+            "TMPDIR": "$TMP",
+            "TZ": "UTC",
+            "LC_ALL": "C",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPYCACHEPREFIX": "$BYTECODE",
+            "PYTHONPATH": "$COPY",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_NOSYSTEM": "1"
+          },
+          "env_sha256": "57149532feb88b7d4eab67c6b738c481e04d3f9d52c5c0ec887201ca5685c05a",
+          "resolution": {
+            "invocation": "/usr/bin/python3",
+            "target": "/usr/bin/python3.14",
+            "sha256": "2f02aa4f93265e0ad19d8ffaaef9703d515921c14474a451b8e2d83c583ca233",
+            "origin": "external"
+          }
+        },
+        "child": {
+          "start_s": 0.108,
+          "duration_s": 0.198,
+          "exit_code": 1
+        }
+      },
+      {
+        "kind": "mutant",
+        "subject": "guard.py:2:flag",
+        "start_s": 0.314,
+        "remaining_s": 59.686,
+        "duration_s": 0.219,
+        "stage": "complete",
+        "result": "killed",
+        "blocker": null,
+        "launch": {
+          "cwd": "$COPY",
+          "argv": [
+            "/usr/bin/python3",
+            "-c",
+            "import guard; assert guard.value(True) == 1"
+          ],
+          "env": {
+            "PATH": "/usr/bin:/bin",
+            "HOME": "$HOME",
+            "TMPDIR": "$TMP",
+            "TZ": "UTC",
+            "LC_ALL": "C",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPYCACHEPREFIX": "$BYTECODE",
+            "PYTHONPATH": "$COPY",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_NOSYSTEM": "1"
+          },
+          "env_sha256": "57149532feb88b7d4eab67c6b738c481e04d3f9d52c5c0ec887201ca5685c05a",
+          "resolution": {
+            "invocation": "/usr/bin/python3",
+            "target": "/usr/bin/python3.14",
+            "sha256": "2f02aa4f93265e0ad19d8ffaaef9703d515921c14474a451b8e2d83c583ca233",
+            "origin": "external"
+          }
+        },
+        "child": {
+          "start_s": 0.33,
+          "duration_s": 0.195,
+          "exit_code": 1
+        }
+      }
+    ]
+  }
+}
+```
+
+#### Recording retrospectives
+
 `bin/flow-graph record-retro --entry <file|-> --helped|--hurt --assessor <label>` records one
 `bin/retros --json` entry (one item of its `retros` array) on the sidecar of the step its
 `retro: [<step>]` tag names; `--step` attributes an untagged retro. Both cite the retro note

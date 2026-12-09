@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "A reproducible stochastic verification probe receipt (docs/flow-machine.md)",
-  "$comment": "Schema 2 adds the required canaries array. Schema-1 receipts, written before canaries existed, still validate without it; check-receipt applies the canary rules to schema 2 only.",
+  "$comment": "Schema 1 predates canaries. Schema 2 requires canaries. Schema 3 guard probes also require execution observations.",
   "type": "object",
   "required": [
     "schema",
@@ -24,8 +24,20 @@
   ],
   "allOf": [
     {
-      "if": { "required": ["preparation_timeout"] },
+      "if": { "properties": { "schema": { "const": 3 } } },
       "then": {
+        "required": ["execution"],
+        "properties": {
+          "corpus_basis": { "type": "null" },
+          "pool": { "properties": { "kind": { "const": "guard_mutations" }, "ordered_candidates_ref": { "type": "null" } } }
+        }
+      },
+      "else": { "not": { "anyOf": [{ "required": ["execution"] }, { "required": ["preparation_error"] }] } }
+    },
+    {
+      "if": { "anyOf": [{ "required": ["preparation_timeout"] }, { "required": ["preparation_error"] }] },
+      "then": {
+        "not": { "required": ["preparation_timeout", "preparation_error"] },
         "properties": {
           "status": { "const": "incomplete" }, "pool": { "type": "null" }, "selection": { "type": "null" },
           "budget": { "properties": { "effective_k": { "type": "null" } } },
@@ -48,8 +60,18 @@
   ],
   "additionalProperties": false,
   "properties": {
+    "preparation_error": {
+      "type": "object",
+      "required": ["stage", "detail"],
+      "additionalProperties": false,
+      "properties": {
+        "stage": { "enum": ["fingerprint", "selection"] },
+        "detail": { "$ref": "#/$defs/label" }
+      }
+    },
     "preparation_timeout": { "enum": ["discovery", "enumeration", "fingerprint", "selection"] },
-    "schema": { "enum": [1, 2] },
+    "schema": { "enum": [1, 2, 3] },
+    "execution": { "$ref": "#/$defs/execution" },
     "kind": { "const": "stochastic-receipt" },
     "task": { "type": "string", "pattern": "^[a-z][a-z0-9]*-[0-9a-f]{6}$" },
     "step": { "const": "verified" },
@@ -118,7 +140,7 @@
     "disposition": { "type": ["string", "null"] },
     "chosen": { "type": "array", "items": { "type": "string", "minLength": 1 } },
     "canaries": {
-      "description": "One run per distinct file of the chosen candidates, after a passing baseline, with that file's copy made to raise on load. exit 0 (not_loaded) means the check never loaded the copy.",
+      "description": "One run per distinct file of the chosen candidates, after a passing baseline, with that file's copy made to raise on load. Exit 0 (not_loaded) means the check passed with that failure planted, including when it caught the error.",
       "type": "array",
       "items": {
         "type": "object",
@@ -181,6 +203,136 @@
           "elapsed_s": { "type": "number", "minimum": 0 },
           "rationale": { "type": ["string", "null"] },
           "counterexample": { "type": ["string", "null"] }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "seconds": { "type": "number", "minimum": 0 },
+    "optionalSeconds": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/seconds" }] },
+    "label": { "type": "string", "minLength": 1 },
+    "path": { "type": "string", "pattern": "^/" },
+    "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "execution": {
+      "type": "object",
+      "required": ["runner", "verified_tree", "registration", "budget_rule", "phases"],
+      "additionalProperties": false,
+      "properties": {
+        "runner": {
+          "type": "object",
+          "required": ["name", "procedure", "source_sha256", "python"],
+          "additionalProperties": false,
+          "properties": {
+            "name": { "const": "flow-graph" },
+            "procedure": { "const": 1 },
+            "source_sha256": { "$ref": "#/$defs/digest" },
+            "python": {
+              "type": "object",
+              "required": ["implementation", "version", "executable"],
+              "additionalProperties": false,
+              "properties": {
+                "implementation": { "$ref": "#/$defs/label" },
+                "version": { "$ref": "#/$defs/label" },
+                "executable": { "$ref": "#/$defs/path" }
+              }
+            }
+          }
+        },
+        "verified_tree": { "type": ["string", "null"], "pattern": "^[0-9a-f]{40}$" },
+        "registration": {
+          "type": ["object", "null"],
+          "required": ["prefix", "root", "records", "registry_sha256"],
+          "additionalProperties": false,
+          "properties": {
+            "prefix": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+            "root": { "$ref": "#/$defs/path" },
+            "records": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/path" }] },
+            "registry_sha256": { "$ref": "#/$defs/digest" }
+          }
+        },
+        "budget_rule": { "const": "shared_monotonic_deadline" },
+        "phases": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/phase" } }
+      }
+    },
+    "phase": {
+      "type": "object",
+      "required": ["kind", "subject", "start_s", "remaining_s", "duration_s", "stage", "result", "blocker", "launch", "child"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "enum": ["preparation", "baseline", "canary", "mutant"] },
+        "subject": { "type": ["string", "null"], "minLength": 1 },
+        "start_s": { "$ref": "#/$defs/optionalSeconds" },
+        "remaining_s": { "$ref": "#/$defs/optionalSeconds" },
+        "duration_s": { "$ref": "#/$defs/seconds" },
+        "stage": { "enum": ["discovery", "enumeration", "fingerprint", "selection", "materialization", "setup", "resolution", "child", "verification", "complete", "blocked"] },
+        "result": { "enum": ["ready", "passed", "loaded", "not_loaded", "killed", "survived_behavior_change", "equivalent_or_redundant", "invalid_mutant", "timeout", "infra_error", "blocked"] },
+        "blocker": { "enum": [null, "preparation", "baseline", "canary", "deadline"] },
+        "launch": { "$ref": "#/$defs/launch" },
+        "child": {
+          "type": ["object", "null"],
+          "required": ["start_s", "duration_s", "exit_code"],
+          "additionalProperties": false,
+          "properties": {
+            "start_s": { "$ref": "#/$defs/seconds" },
+            "duration_s": { "$ref": "#/$defs/seconds" },
+            "exit_code": { "type": "integer" }
+          }
+        }
+      }
+    },
+    "launch": {
+      "type": ["object", "null"],
+      "required": ["cwd", "argv", "env", "env_sha256", "resolution"],
+      "additionalProperties": false,
+      "properties": {
+        "cwd": { "$ref": "#/$defs/label" },
+        "argv": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+        "env_sha256": { "$ref": "#/$defs/digest" },
+        "resolution": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["invocation", "target", "sha256", "origin"],
+              "additionalProperties": false,
+              "properties": {
+                "invocation": { "$ref": "#/$defs/label" },
+                "target": { "$ref": "#/$defs/label" },
+                "sha256": { "$ref": "#/$defs/digest" },
+                "origin": { "enum": ["copy", "external"] }
+              }
+            },
+            {
+              "type": "object",
+              "required": ["error"],
+              "additionalProperties": false,
+              "properties": { "error": { "$ref": "#/$defs/label" } }
+            }
+          ]
+        },
+        "env": {
+          "type": "object",
+          "required": ["PATH", "HOME", "TMPDIR", "LC_ALL", "TZ", "PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX", "PYTHONPATH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"],
+          "additionalProperties": false,
+          "dependentRequired": {
+            "UV_CACHE_DIR": ["UV_OFFLINE", "UV_PYTHON_DOWNLOADS"],
+            "UV_OFFLINE": ["UV_CACHE_DIR"],
+            "UV_PYTHON_DOWNLOADS": ["UV_CACHE_DIR"]
+          },
+          "properties": {
+            "PATH": { "type": "string" },
+            "HOME": { "const": "$HOME" },
+            "TMPDIR": { "const": "$TMP" },
+            "LC_ALL": { "const": "C" },
+            "TZ": { "const": "UTC" },
+            "PYTHONDONTWRITEBYTECODE": { "const": "1" },
+            "PYTHONPYCACHEPREFIX": { "const": "$BYTECODE" },
+            "PYTHONPATH": { "enum": ["$COPY", "$COPY:$COPY/src"] },
+            "GIT_CONFIG_GLOBAL": { "const": "/dev/null" },
+            "GIT_CONFIG_NOSYSTEM": { "const": "1" },
+            "UV_CACHE_DIR": { "$ref": "#/$defs/path" },
+            "UV_OFFLINE": { "const": "1" },
+            "UV_PYTHON_DOWNLOADS": { "const": "never" }
+          }
         }
       }
     }
