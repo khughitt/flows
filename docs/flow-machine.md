@@ -739,6 +739,9 @@ file revision as `record` does and every tree revision to the working fingerprin
 publishes `review-<kind>-<n>-decisions-<k>.json` with `review decisions: <kind> round
 <n> set <k> — <type> <count>, …; by: <label>` (delegated events counted apart, as
 `delegated decision` and `delegated adoption`), a note obs does not count as a round.
+After publishing (or finding a retry) for an impl review, it writes one warning line to
+stderr for each human decision on a user-decider finding whose `choice_source` is
+`recorder`, naming the finding, choice, quoted words, and the verified gate's remedy.
 
 `bin/review show <task> [--kind k] [--round n] [--json]` reads one model, shared with
 the gate: each round's status (recorded, human gate, note only, pre-cutover gate or
