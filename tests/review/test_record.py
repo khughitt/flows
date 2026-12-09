@@ -218,6 +218,20 @@ def test_an_impl_record_over_a_note_only_round_is_refused(scratch, project, fall
     assert not [item for item in show.get("files") or [] if "-impl-" in item["name"]]
 
 
+def test_a_relayed_record_over_a_note_only_round_is_refused(scratch, project):
+    """A relayed review of the hand-noted round may be that same review, so it is refused too."""
+    checkout, task = project["checkout"], project["task"]
+    scratch.tasks(checkout, "note", task, HAND_NOTE)
+    commit = scratch.git(checkout, "rev-parse", "HEAD")
+    path = write_input(scratch, submission(task, "impl", {"commit": commit}))
+    refused = scratch.review(checkout, "record", task, path, "--relayed-from", RELAY_SOURCE)
+    assert refused.returncode == 1, refused.stderr
+    assert f"impl round 1 on {task} is note only" in refused.stderr
+    show = scratch.show(checkout, task)
+    assert review_notes(show) == [HAND_NOTE]
+    assert not [item for item in show.get("files") or [] if "-impl-" in item["name"]]
+
+
 OVERRIDE = "arm: flow-default — override: the user accepted the hand-noted round 1"
 
 
