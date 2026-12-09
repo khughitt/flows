@@ -1151,26 +1151,23 @@ def test_run_probe_reports_infra_error_when_the_check_imports_outside_the_copy(t
     _git_out(["add", "-A"], repo, env)
     _git_out(["commit", "-qm", "guard"], repo, env)
     tree = _git_out(["write-tree"], repo, env)
-    # An in-tree virtualenv with an editable install: its .pth names the original src.
-    site_dir = repo / ".venv" / "site"
-    site_dir.mkdir(parents=True)
-    (site_dir / "_pkg_editable.pth").write_text(f"{repo / 'src'}\n")
-    check = f"import site; site.addsitedir({str(site_dir)!r}); import pkg.mod as m; assert m.f(1) == 1"
+    use_copy = "import pkg.mod as m; assert m.f(1) == 1"
+    use_external = f"import sys; sys.path.insert(0, {str(repo / 'src')!r}); {use_copy}"
 
-    def probe(out, *prefix):
+    def probe(out, check):
         return subprocess.run(
             [sys.executable, str(SCRIPT), "run-probe", "--task", "flows-291b93", "--base", base,
              "--head-tree", tree, "--output", str(out), "--file", "src/pkg/mod.py", "--",
-             *prefix, sys.executable, "-c", check],
+             sys.executable, "-c", check],
             cwd=repo, env=env, text=True, capture_output=True,
         )
 
     out = tmp_path / "outside-receipt.json"
-    r = probe(out)
+    r = probe(out, use_external)
     assert r.returncode == 1, r.stderr
     doc = json.loads(out.read_text())
     assert [o["result"] for o in doc["outcomes"]] == ["infra_error"]
-    assert doc["schema"] == 2
+    assert doc["schema"] == 3
     rationale = doc["outcomes"][0]["rationale"]
     assert "src/pkg/mod.py" in rationale and "editable install" in rationale and "PYTHONPATH" in rationale
     [canary] = doc["canaries"]
@@ -1184,13 +1181,164 @@ def test_run_probe_reports_infra_error_when_the_check_imports_outside_the_copy(t
 
     # The report's workaround: the copy's src first on the import path loads the copy.
     out_ok = tmp_path / "copy-receipt.json"
-    r_ok = probe(out_ok, "env", "PYTHONPATH=src")
+    r_ok = probe(out_ok, use_copy)
     assert (r_ok.returncode, r_ok.stdout.strip()) == (0, "ok"), r_ok.stderr
     doc_ok = json.loads(out_ok.read_text())
     assert [o["result"] for o in doc_ok["outcomes"]] == ["killed"]
     assert [(c["file"], c["result"]) for c in doc_ok["canaries"]] == [("src/pkg/mod.py", "loaded")]
     assert doc_ok["canaries"][0]["exit_code"] != 0
     assert fg.check_stochastic_receipt(doc_ok, root=ROOT) == []
+
+
+@pytest.mark.parametrize("program", ["covered", "relative", "bare", "external", "ignored", "missing", "excluded"])
+def test_probe_records_launch_without_inheriting_ambient_environment(tmp_path, program):
+    repo = tmp_path / "actual" / "repo"
+    env = _init_isolated_git_repo(repo, tmp_path)
+    (repo / ".gitignore").write_text(".venv/\nignored/\n")
+    (repo / "mod.py").write_text("def f(x):\n    if x:\n        return 1\n    return 0\n")
+    (repo / "src").mkdir()
+    (repo / "src/data").touch()
+    alias = tmp_path / "alias"
+    alias.symlink_to(repo.parent, target_is_directory=True)
+    venv = repo / ".venv"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)],
+                   cwd=repo, env=env, check=True)
+    covered = repo / "bin"
+    covered.mkdir()
+    (covered / "probe-check").write_text(
+        f"#!{sys.executable}\nimport mod\nassert mod.f(True) == 1\n")
+    (covered / "probe-check").chmod(0o755)
+    ignored = repo / "ignored"
+    ignored.mkdir()
+    (ignored / "probe-check").write_text("#!/bin/sh\nexit 7\n")
+    (ignored / "probe-check").chmod(0o755)
+    (repo / "tasks").mkdir()
+    (repo / "tasks/probe-check").symlink_to(ignored / "probe-check")
+    _git_out(["add", "-A"], repo, env)
+    _git_out(["commit", "-qm", "fixture"], repo, env)
+    base = _git_out(["rev-parse", "HEAD"], repo, env)
+    _git_out(["rm", "-r", "--cached", "tasks"], repo, env)
+    tree = _git_out(["write-tree"], repo, env)
+    cache = tmp_path / "warm cache"
+    cache.mkdir()
+    env.update(AMBIENT_SENTINEL="fixture-only", UV_CACHE_DIR=str(cache), PYTHONPATH="/ambient/only",
+               PATH=os.pathsep.join([str(ignored), str(alias / "repo/bin"), env["PATH"]]))
+    expected = {
+        "covered": str(alias / "repo/bin/probe-check"), "relative": "bin/probe-check", "bare": "probe-check",
+        "external": str(alias / "repo/.venv/bin/python"), "ignored": ".venv/bin/python",
+        "missing": str(repo / "bin/missing"), "excluded": str(repo / "tasks/probe-check"),
+    }[program]
+    argv = [expected]
+    if program in {"external", "ignored"}:
+        check = (
+            "import os, sys, mod; "
+            f"assert os.path.realpath(sys.prefix) == {str(venv)!r}; "
+            "assert 'AMBIENT_SENTINEL' not in os.environ and '/ambient/only' not in sys.path; "
+            "assert os.environ['UV_OFFLINE'] == '1' and os.environ['UV_PYTHON_DOWNLOADS'] == 'never'; "
+            "assert mod.f(True) == 1"
+        )
+        argv.extend(["-c", check])
+    output = tmp_path / "launch.json"
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "run-probe", "--task", "flows-209eba",
+         "--base", base, "--head-tree", tree, "--output", str(output), "--no-git-diff", "--file", "mod.py",
+         "--disposition", "deferred_with_reason: unresolved fixture command",
+         *(["--uv-cache-dir", str(cache)] if program == "external" else []), "--", *argv],
+        cwd=repo, env=env, text=True, capture_output=True,
+    )
+    assert output.is_file(), (result.stdout, result.stderr)
+    doc = json.loads(output.read_text())
+    assert doc["schema"] == 3 and fg.check_stochastic_receipt(doc) == []
+    assert doc["command"] == argv
+    execution = doc["execution"]
+    assert execution["verified_tree"] == tree
+    assert execution["runner"]["source_sha256"] == hashlib.sha256(SCRIPT.read_bytes()).hexdigest()
+    phase = execution["phases"][1]
+    launch = phase["launch"]
+    assert launch["env"]["PATH"].split(":")[0] == "$COPY/bin"
+    assert launch["env"]["PYTHONPATH"] == "$COPY:$COPY/src"
+    assert all(key not in launch["env"] for key in ["AMBIENT_SENTINEL", "GIT_DIR"])
+    resolved = launch["resolution"]
+    if program in {"ignored", "missing", "excluded"}:
+        assert phase["child"] is None and phase["result"] == "infra_error"
+        assert "error" in resolved
+        return
+    assert result.returncode == 0 and doc["outcomes"][0]["result"] == "killed", doc["outcomes"][0]
+    assert phase["child"]["exit_code"] == 0
+    if program == "external":
+        assert resolved["invocation"] == expected
+        assert resolved["target"] == str(Path(expected).resolve())
+        assert resolved["origin"] == "external"
+        assert launch["env"]["UV_CACHE_DIR"] == str(cache)
+    else:
+        assert resolved["invocation"] == "$COPY/bin/probe-check"
+        assert resolved["target"] == resolved["invocation"]
+        assert resolved["origin"] == "copy"
+        assert "UV_CACHE_DIR" not in launch["env"]
+    assert resolved["sha256"] == hashlib.sha256(
+        Path(expected if program == "external" else covered / "probe-check").read_bytes()).hexdigest()
+
+
+def test_probe_timing_links_an_early_timeout_to_unstarted_mutants(tmp_path, monkeypatch):
+    repo, env, base, tree = _two_file_guard_repo(tmp_path)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    now = [80.0]
+    monkeypatch.setattr(fg, "time", type("Clock", (), {"monotonic": staticmethod(lambda: now[0])}))
+    calls = []
+
+    def controlled_run(command, cwd, child_env, deadline, *, on_started):
+        on_started(now[0])
+        calls.append(round(deadline - now[0], 3))
+        if len(calls) < 4:
+            now[0] += 0.1
+            return int(len(calls) != 1), "", "", 0.1, False
+        duration = round(deadline - now[0], 3)
+        now[0] = deadline
+        return -9, "", "", duration, True
+
+    monkeypatch.setattr(fg, "_run_bounded_command", controlled_run)
+    receipt = fg.run_probe(task="flows-209eba", base_commit=base, head_tree=tree, root=repo,
+                           files=["a.py", "b.py"], diff_scope=False, max_seconds=1,
+                           disposition="deferred_with_reason: fake check used the budget", command=["true"])
+    assert calls == [1, 0.9, 0.8, 0.7]
+    first, second = [p for p in receipt["execution"]["phases"] if p["kind"] == "mutant"]
+    assert (first["remaining_s"], first["child"]["duration_s"], first["child"]["exit_code"]) == (0.7, 0.7, -9)
+    assert (second["result"], second["blocker"], second["child"]) == ("blocked", "deadline", None)
+    assert fg.check_stochastic_receipt(receipt) == []
+
+
+def test_probe_invalid_explicit_cache_blocks_baseline(tmp_path, monkeypatch):
+    repo, env, base, tree = _two_file_guard_repo(tmp_path)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    receipt = fg.run_probe(task="flows-209eba", base_commit=base, head_tree=tree, root=repo,
+                           files=["a.py"], diff_scope=False, uv_cache_dir=tmp_path / "missing",
+                           disposition="deferred_with_reason: cache absent", command=["true"])
+    baseline = receipt["execution"]["phases"][1]
+    assert baseline["child"] is None and baseline["result"] == "infra_error"
+    assert "--uv-cache-dir" in receipt["outcomes"][0]["rationale"]
+    assert fg.check_stochastic_receipt(receipt) == []
+
+
+def test_probe_publishes_receipt_atomically_on_write_failure(tmp_path, monkeypatch):
+    repo, env, base, tree = _two_file_guard_repo(tmp_path)
+    monkeypatch.chdir(repo)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    output = tmp_path / "previous.json"
+    output.write_text("previous receipt")
+
+    def disk_full(*args):
+        raise OSError("replacement refused")
+
+    monkeypatch.setattr(fg.os, "replace", disk_full)
+    assert fg._run_probe_cli([
+        "--task", "flows-209eba", "--base", base, "--head-tree", tree, "--output", str(output),
+        "--file", "a.py", "--", sys.executable, "-c", "import a; assert a.f(1) == 1",
+    ]) == 1
+    assert output.read_text() == "previous receipt"
+    assert list(tmp_path.glob(".previous.json.*")) == []
 
 
 def _two_file_guard_repo(tmp_path):
@@ -1291,6 +1439,10 @@ def test_check_receipt_requires_a_loaded_canary_and_accepts_schema_1(tmp_path, m
                            root=repo, max_seconds=30, diff_scope=False)
     assert fg.check_stochastic_receipt(receipt) == []
     assert [c["result"] for c in receipt["canaries"]] == ["loaded"]
+
+    # Historical schema contracts are independent of the new execution observations.
+    receipt = {k: v for k, v in receipt.items() if k != "execution"}
+    receipt["schema"] = 2
 
     def problems(**changes):
         return fg.check_stochastic_receipt({**receipt, **changes})
@@ -1948,6 +2100,8 @@ def test_run_probe_times_out_copy_verification_once_for_remaining_candidates(tmp
                            files=["mod.py"], diff_scope=False, max_seconds=1,
                            command=[sys.executable, "-c", "pass"])
     assert [o["result"] for o in receipt["outcomes"]] == ["timeout"] * 3
+    baseline = receipt["execution"]["phases"][1]
+    assert (baseline["stage"], baseline["result"], baseline["child"]["exit_code"]) == ("verification", "timeout", 0)
     assert starts.read_text().splitlines() == ["start"]
     time.sleep(1.5)
     assert not finished.exists()

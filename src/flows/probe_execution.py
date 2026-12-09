@@ -44,7 +44,7 @@ def _launch_problems(launch: dict, cwd_label: str) -> list[str]:
     problems = []
     if mapping_digest(env) != launch["env_sha256"]:
         problems.append("launch env_sha256 does not match the launch mapping")
-    if env["PATH"] and not all(_normalized_path(p) for p in env["PATH"].split(":")):
+    if not all(_normalized_path(p) for p in env["PATH"].split(":")):
         problems.append("launch PATH must contain absolute or copy-relative entries")
     cwd = "$COPY" if cwd_label == "." else f"$COPY/{cwd_label}"
     if launch["cwd"] != cwd or not _normalized_path(cwd):
@@ -123,12 +123,15 @@ def _phase_problems(phase: dict, cwd_label: str) -> list[str]:
 
 
 def _result_link(phase: dict, row: dict) -> bool:
-    if phase["result"] != row["result"]:
+    result = row["result"]
+    if phase["result"] != result and not (
+        result in {"equivalent_or_redundant", "invalid_mutant"} and phase["result"] in COMPLETED["mutant"]
+    ):
         return False
     child = phase["child"]
-    if row["result"] == "timeout":
-        return row["exit_code"] == 124
-    return row["exit_code"] == (child["exit_code"] if child else 127)
+    expected_exit = 124 if result == "timeout" else child["exit_code"] if child else 127
+    duration = child["duration_s"] if child else 0
+    return row["exit_code"] == expected_exit and abs(row["elapsed_s"] - duration) <= TOLERANCE
 
 
 def _schedule_problems(doc: dict, execution: dict) -> list[str]:
@@ -156,6 +159,9 @@ def _schedule_problems(doc: dict, execution: dict) -> list[str]:
     baseline = phases[1]
     canary_rows = doc["canaries"]
     outcomes = doc["outcomes"]
+    if (len(set(doc["chosen"])) != len(doc["chosen"]) or
+            any(not o["id"].startswith(o["location"] + ":") for o in outcomes)):
+        return ["mutant IDs must be unique and agree with their selected locations"]
     expected = ([("canary", c["file"]) for c in canary_rows]
                 + [("mutant", o["id"]) for o in outcomes])
     if [(p["kind"], p["subject"]) for p in phases[2:]] != expected:
