@@ -3,9 +3,10 @@
 import hashlib
 import json
 import math
+import posixpath
 from pathlib import PurePosixPath
 
-__all__ = ["check_execution", "mapping_digest", "registry_bytes"]
+__all__ = ["check_execution", "encode_literal_arg", "mapping_digest", "registry_bytes"]
 
 TOLERANCE = 0.002
 PREPARATION_STAGES = ("discovery", "enumeration", "fingerprint", "selection", "materialization")
@@ -39,7 +40,33 @@ def _normalized_path(path: str) -> bool:
         _copy_path(path) and ".." not in PurePosixPath(path).parts and str(PurePosixPath(path)) == path)
 
 
-def _launch_problems(launch: dict, cwd_label: str) -> list[str]:
+def encode_literal_arg(value: str) -> str:
+    """Escape literal arguments that could be mistaken for path or escape tokens."""
+    return "$LITERAL:" + value if _copy_path(value) or value.startswith("$LITERAL:") else value
+
+
+def _matches_request(launch: dict, command: list[str], cwd: str) -> bool:
+    argv = launch["argv"]
+    if len(argv) != len(command):
+        return False
+    for value, observed in zip(command[1:], argv[1:]):
+        if observed != encode_literal_arg(value) and not (
+            value.startswith("/") and _copy_path(observed) and _normalized_path(observed)
+        ):
+            return False
+    invocation = launch["resolution"].get("invocation")
+    if invocation is None and argv[0] == encode_literal_arg(command[0]):
+        return True
+    supplied = invocation or argv[0]
+    requested = command[0]
+    if requested.startswith("/"):
+        return supplied == requested or _copy_path(supplied)
+    if "/" in requested:
+        return _copy_path(supplied) and supplied == posixpath.normpath(posixpath.join(cwd, requested))
+    return PurePosixPath(supplied).name == requested
+
+
+def _launch_problems(launch: dict, cwd_label: str, command: list[str]) -> list[str]:
     env = launch["env"]
     problems = []
     if mapping_digest(env) != launch["env_sha256"]:
@@ -49,6 +76,8 @@ def _launch_problems(launch: dict, cwd_label: str) -> list[str]:
     cwd = "$COPY" if cwd_label == "." else f"$COPY/{cwd_label}"
     if launch["cwd"] != cwd or not _normalized_path(cwd):
         problems.append("launch cwd does not match the requested copy directory")
+    if not _matches_request(launch, command, cwd):
+        problems.append("launch argv disagrees with the requested command")
     resolved = launch["resolution"]
     if "error" not in resolved and (
         launch["argv"][0] != resolved["invocation"]
@@ -83,7 +112,7 @@ def _timing_problems(phase: dict, previous_end: float, limit: int) -> list[str]:
     return []
 
 
-def _phase_problems(phase: dict, cwd_label: str) -> list[str]:
+def _phase_problems(phase: dict, cwd_label: str, command: list[str]) -> list[str]:
     kind, stage, result = (phase[k] for k in ("kind", "stage", "result"))
     launch, child, blocker = (phase[k] for k in ("launch", "child", "blocker"))
     if result == "blocked":
@@ -97,7 +126,7 @@ def _phase_problems(phase: dict, cwd_label: str) -> list[str]:
         ):
             return ["invalid preparation observation"]
         return []
-    problems = _launch_problems(launch, cwd_label) if launch else []
+    problems = _launch_problems(launch, cwd_label, command) if launch else []
     resolved = bool(launch and "invocation" in launch["resolution"])
     if child and not resolved:
         problems.append("child requires an observed executable resolution")
@@ -137,23 +166,26 @@ def _result_link(phase: dict, row: dict) -> bool:
 def _schedule_problems(doc: dict, execution: dict) -> list[str]:
     phases = execution["phases"]
     prep = phases[0]
-    prep_timeout = doc.get("preparation_timeout")
+    prep_error = doc.get("preparation_error")
+    prep_stop = (prep_error["stage"] if prep_error else doc.get("preparation_timeout"))
     if prep["kind"] != "preparation" or prep["subject"] is not None or prep["start_s"] != 0:
         return ["first phase must be preparation starting at the budget origin"]
     verified = execution["verified_tree"]
     if verified not in (None, doc["head_tree"]) or (
-        (not prep_timeout or prep_timeout == "selection") and verified is None
-    ) or (prep_timeout in {"discovery", "enumeration", "fingerprint"} and verified is not None):
+        (not prep_stop or prep_stop == "selection") and verified is None
+    ) or (prep_stop in {"discovery", "enumeration", "fingerprint"} and verified is not None):
         return ["verified_tree disagrees with the covered tree or the last preparation milestone"]
-    if prep_timeout and (prep["result"], prep["stage"]) != ("timeout", prep_timeout):
-        return ["preparation timeout disagrees with its phase"]
+    if prep_stop and (prep["result"], prep["stage"]) != ("infra_error" if prep_error else "timeout", prep_stop):
+        return ["preparation stop disagrees with its phase"]
     if not doc["chosen"]:
         if len(phases) != 1 or doc["canaries"]:
             return ["a probe without selection must have only its preparation observation"]
-        if not prep_timeout and prep["result"] != "ready":
+        if not prep_stop and prep["result"] != "ready":
             return ["empty selection requires completed preparation"]
         return []
 
+    if prep["result"] != "ready" and prep["stage"] != "materialization":
+        return ["preparation stop stage disagrees with the published selection milestone"]
     if len(phases) < 2 or (phases[1]["kind"], phases[1]["subject"]) != ("baseline", None):
         return ["a selected probe requires its baseline phase"]
     baseline = phases[1]
@@ -180,19 +212,27 @@ def _schedule_problems(doc: dict, execution: dict) -> list[str]:
     for phase, row in zip(phases[2:], canary_rows):
         if not _result_link(phase, row):
             problems.append(f"canary observation disagrees with {row['file']}")
-    canaries = {c["file"]: c["result"] for c in canary_rows}
+    canaries = {c["file"]: c for c in canary_rows}
     for phase, row in zip(phases[2 + len(canary_rows):], outcomes):
         canary = canaries.get(row["location"].rsplit(":", 1)[0])
+        exit_code, elapsed = 124, 0.0
         if prep["result"] != "ready":
             blocker = "preparation"
             result = prep["result"]
+            exit_code = 124 if result == "timeout" else 127
         elif baseline["result"] != "passed":
             blocker = "baseline"
             result = "timeout" if baseline["result"] in {"timeout", "blocked"} else "infra_error"
+            child = baseline["child"]
+            if child:
+                elapsed = child["duration_s"]
+            if result == "infra_error":
+                exit_code = child["exit_code"] if child else 127
         elif canary is None:
             blocker, result = "deadline", "timeout"
-        elif canary != "loaded":
-            blocker, result = "canary", "timeout" if canary == "timeout" else "infra_error"
+        elif canary["result"] != "loaded":
+            blocker, result = "canary", "timeout" if canary["result"] == "timeout" else "infra_error"
+            exit_code = canary["exit_code"]
         elif phase["result"] == "blocked":
             blocker, result = "deadline", "timeout"
         else:
@@ -201,6 +241,8 @@ def _schedule_problems(doc: dict, execution: dict) -> list[str]:
             continue
         if (phase["result"], phase["blocker"], row["result"]) != ("blocked", blocker, result):
             problems.append(f"mutant {row['id']} must be blocked by {blocker}")
+        elif row["exit_code"] != exit_code or abs(row["elapsed_s"] - elapsed) > TOLERANCE:
+            problems.append(f"blocked outcome disagrees with {blocker} for {row['id']}")
     if doc["status"] != ("incomplete" if any(o["result"] in {"timeout", "infra_error"} for o in outcomes)
                          else "complete"):
         problems.append("status disagrees with execution outcomes")
@@ -223,7 +265,7 @@ def check_execution(doc: dict) -> list[str]:
     for phase in execution["phases"]:
         label = f"{phase['kind']} {phase['subject'] or ''}".strip()
         problems.extend(f"{label}: {p}" for p in (
-            _phase_problems(phase, doc["environment"]["cwd"])
+            _phase_problems(phase, doc["environment"]["cwd"], doc["command"])
             + _timing_problems(phase, previous_end, doc["budget"]["max_seconds"])))
         if phase["start_s"] is not None:
             previous_end = phase["start_s"] + phase["duration_s"]

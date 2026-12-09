@@ -382,7 +382,8 @@ def _execution_receipt():
     return receipt
 
 
-@pytest.mark.parametrize("case", ["success", "blocked", "empty", "before_selection"])
+@pytest.mark.parametrize("case", ["success", "blocked", "empty", "before_selection",
+                                  "absolute", "relative", "manual", "registered"])
 def test_execution_receipt_accepts_observed_phases(case):
     doc = _execution_receipt()
     phases = doc["execution"]["phases"]
@@ -410,6 +411,20 @@ def test_execution_receipt_accepts_observed_phases(case):
             doc["budget"]["effective_k"] = None
             doc["execution"]["verified_tree"] = None
             phases[0].update(duration_s=60, result="timeout", stage="discovery")
+    if case in {"absolute", "relative"}:
+        doc["command"][0] = "/bin/just" if case == "absolute" else "bin/just"
+        if case == "relative":
+            for phase in phases[1:]:
+                phase["launch"]["argv"][0] = "$COPY/bin/just"
+                phase["launch"]["resolution"].update(invocation="$COPY/bin/just", origin="copy")
+    elif case == "manual":
+        doc["outcomes"][0].update(result="equivalent_or_redundant", rationale="unobservable difference")
+    elif case == "registered":
+        registry = '[projects]\n"example" = "/code"\n\n[records]\n"example" = "/records"\n'
+        doc["execution"]["registration"] = {
+            "prefix": "example", "root": "/code", "records": "/records",
+            "registry_sha256": hashlib.sha256(registry.encode()).hexdigest(),
+        }
     assert fg.check_stochastic_receipt(doc) == []
 
 
@@ -439,6 +454,139 @@ def test_execution_receipt_rejects_inconsistent_observations(tamper):
     }
     changes[tamper]()
     assert fg.check_stochastic_receipt(doc)
+
+
+@pytest.mark.parametrize(("case", "diagnostic"), [
+    ("registry_digest", "registration digest"),
+    ("empty_failed_preparation", "empty selection requires completed preparation"),
+    ("verification_without_child", "child observation disagrees"),
+    ("canary_time", "canary observation disagrees"),
+    ("different_request", "launch argv disagrees"),
+    ("extra_argument", "launch argv disagrees"),
+    ("incorrect_baseline_blocker", "invalid baseline blocker"),
+    ("failed_preparation_still_launches", "failed preparation must block the baseline"),
+    ("outcome_location", "agree with their selected locations"),
+    ("preselected_discovery", "selection milestone"),
+    ("invented_blocked_exit", "blocked outcome disagrees"),
+    ("wrong_cwd", "launch cwd does not match"),
+    ("relative_path_entry", "launch PATH must contain"),
+    ("mutant_elapsed", "mutant observation disagrees"),
+    ("child_without_resolution", "child requires an observed executable"),
+    ("launch_from_preparation", "invalid preparation observation"),
+    ("observations_for_blocked_phase", "blocked phase carries observations"),
+    ("blocked_without_blocker", "blocked phase needs a blocker"),
+    ("entered_with_blocker", "entered phase cannot have a blocker"),
+    ("unknown_check_stage", "invalid check stop stage"),
+    ("passed_with_failure", "passed requires exit 0"),
+    ("killed_with_success", "killed requires nonzero exit"),
+    ("missing_remaining", "missing start or remaining allowance"),
+    ("fractional_millisecond", "finite millisecond observations"),
+    ("canary_after_baseline_failure", "a canary requires a passing baseline"),
+    ("wrong_canary_order", "canary phases must follow selected file order"),
+    ("incorrect_status", "status disagrees with execution outcomes"),
+    ("unnormalized_registration", "registration paths must be normalized"),
+    ("empty_additional_phases", "without selection must have only its preparation observation"),
+    ("resolved_failure", "resolution failure carries an executable"),
+    ("different_resolved_executable", "resolved executable disagrees"),
+    ("failed_stop_milestone", "preparation stop disagrees with its phase"),
+    ("successful_infrastructure_exit", "completed infrastructure failure requires nonzero child exit"),
+])
+def test_execution_receipt_rejects_impossible_phase_claims(case, diagnostic):
+    doc = _execution_receipt()
+    execution = doc["execution"]
+    prep, baseline, canary, first, last = execution["phases"]
+    if case == "registry_digest":
+        execution["registration"] = {
+            "prefix": "example", "root": "/worktrees/project", "records": None, "registry_sha256": "0" * 64,
+        }
+    elif case == "empty_failed_preparation":
+        digest = hashlib.sha256(b"[]").hexdigest()
+        doc.update(chosen=[], canaries=[], outcomes=[], status="not-applicable")
+        doc["pool"].update(ordered_candidates=[], pool_sha256=digest)
+        doc["selection"].update(effective_k=0, seed=f"{doc['task']}:{doc['head_tree']}:{digest}")
+        doc["budget"]["effective_k"] = 0
+        execution["phases"] = [prep]
+        prep.update(stage="materialization", result="timeout", duration_s=60)
+    elif case == "verification_without_child":
+        last.update(stage="verification", result="infra_error", child=None)
+        doc["outcomes"][1].update(result="infra_error", exit_code=127, elapsed_s=0)
+        doc.update(status="incomplete", disposition="deferred_with_reason: broken fixture")
+    elif case == "canary_time":
+        doc["canaries"][0]["elapsed_s"] += 0.1
+    elif case == "different_request":
+        doc["command"][1] = "unrelated"
+    elif case == "extra_argument":
+        baseline["launch"]["argv"].append("unrequested")
+    elif case == "incorrect_baseline_blocker":
+        baseline.update(stage="blocked", result="blocked", blocker="canary", start_s=None, remaining_s=None,
+                        duration_s=0, launch=None, child=None)
+    elif case == "failed_preparation_still_launches":
+        prep.update(stage="materialization", result="infra_error")
+    elif case == "outcome_location":
+        doc["outcomes"][0]["location"] = "unselected:4"
+    elif case == "preselected_discovery":
+        prep.update(result="timeout", stage="discovery", duration_s=60)
+    elif case == "invented_blocked_exit":
+        last.update(result="blocked", stage="blocked", blocker="deadline", launch=None,
+                    child=None, start_s=None, remaining_s=None, duration_s=0)
+        doc["outcomes"][1].update(result="timeout", exit_code=7456, elapsed_s=2000)
+        doc.update(status="incomplete", disposition="deferred_with_reason: deadline expired")
+    elif case == "wrong_cwd":
+        baseline["launch"]["cwd"] = "$COPY/other"
+    elif case == "relative_path_entry":
+        baseline["launch"]["env"]["PATH"] = "bin"
+    elif case == "mutant_elapsed":
+        doc["outcomes"][0]["elapsed_s"] += 0.1
+    elif case == "child_without_resolution":
+        first["launch"]["resolution"] = {"error": "missing command"}
+    elif case == "launch_from_preparation":
+        prep["launch"] = baseline["launch"]
+    elif case == "observations_for_blocked_phase":
+        baseline.update(stage="blocked", result="blocked", blocker="deadline")
+    elif case == "blocked_without_blocker":
+        baseline.update(stage="blocked", result="blocked")
+    elif case == "entered_with_blocker":
+        baseline["blocker"] = "deadline"
+    elif case == "unknown_check_stage":
+        last.update(stage="enumeration", result="infra_error")
+    elif case == "passed_with_failure":
+        baseline["child"]["exit_code"] = 1
+    elif case == "killed_with_success":
+        first["child"]["exit_code"] = doc["outcomes"][0]["exit_code"] = 0
+    elif case == "missing_remaining":
+        first["remaining_s"] = None
+    elif case == "fractional_millisecond":
+        first["duration_s"] = 0.5001
+    elif case == "canary_after_baseline_failure":
+        baseline.update(result="infra_error")
+        baseline["child"]["exit_code"] = 1
+    elif case == "wrong_canary_order":
+        canary["subject"] = doc["canaries"][0]["file"] = "other.py"
+    elif case == "incorrect_status":
+        doc.update(status="incomplete", disposition="deferred_with_reason: incorrect claim")
+    elif case == "unnormalized_registration":
+        execution["registration"] = {
+            "prefix": "example", "root": "/worktrees/../project", "records": None, "registry_sha256": "0" * 64,
+        }
+    elif case == "empty_additional_phases":
+        digest = hashlib.sha256(b"[]").hexdigest()
+        doc.update(chosen=[], canaries=[], outcomes=[], status="not-applicable")
+        doc["pool"].update(ordered_candidates=[], pool_sha256=digest)
+        doc["selection"].update(effective_k=0, seed=f"{doc['task']}:{doc['head_tree']}:{digest}")
+        doc["budget"]["effective_k"] = 0
+    elif case == "resolved_failure":
+        baseline.update(stage="resolution", result="infra_error", child=None)
+    elif case == "different_resolved_executable":
+        baseline["launch"]["resolution"]["origin"] = "copy"
+    elif case == "failed_stop_milestone":
+        execution["phases"] = [prep]
+        execution["verified_tree"] = None
+        doc.update(preparation_timeout="enumeration", pool=None, selection=None, chosen=[], canaries=[],
+                   outcomes=[], status="incomplete", disposition="deferred_with_reason: incomplete")
+        doc["budget"]["effective_k"] = None
+    elif case == "successful_infrastructure_exit":
+        baseline["result"] = "infra_error"
+    assert any(diagnostic in p for p in fg.check_stochastic_receipt(doc))
 
 
 def test_stochastic_receipt_validates_worked_example_and_empty_pool(tmp_path):
@@ -1449,6 +1597,86 @@ def test_probe_protected_recipe_runs_copied_check_in_hydrated_worktree(tmp_path,
         assert (receipt["canaries"][0]["result"], outcome["result"]) == ("not_loaded", "infra_error")
 
 
+@pytest.mark.parametrize("program", ["./check", "./alias"])
+def test_probe_can_exec_its_planted_executable_and_hash_the_bytes(tmp_path, program):
+    repo = tmp_path / "repo"
+    env = _init_isolated_git_repo(repo, tmp_path)
+    original = f"#!{sys.executable}\nflag = True\nif flag:\n    raise SystemExit(0)\nraise AssertionError('guard')\n"
+    (repo / "check").write_text(original)
+    (repo / "check").chmod(0o755)
+    (repo / "alias").symlink_to("check")
+    _git_out(["add", "-A"], repo, env)
+    _git_out(["commit", "-qm", "fixture"], repo, env)
+    output = tmp_path / "receipt.json"
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "run-probe", "--task", "flows-209eba",
+         "--base", _git_out(["rev-parse", "HEAD"], repo, env),
+         "--head-tree", _git_out(["write-tree"], repo, env), "--file", "check",
+         "--output", str(output), "--no-git-diff", "--", program],
+        cwd=repo, env=env, text=True, capture_output=True,
+    )
+    assert result.returncode == 0, (result.stdout, json.loads(output.read_text())["outcomes"])
+    doc = json.loads(output.read_text())
+    assert [r["result"] for r in doc["outcomes"]] == ["killed"]
+    phases = doc["execution"]["phases"]
+    resolutions = [p["launch"]["resolution"] for p in phases[1:]]
+    assert [r["invocation"] for r in resolutions] == ["$COPY/" + program[2:]] * 3
+    assert [r["target"] for r in resolutions] == ["$COPY/check"] * 3
+    assert len({r["sha256"] for r in resolutions}) == 3
+    assert resolutions[-1]["sha256"] == hashlib.sha256(original.replace("if flag:", "if False:").encode()).hexdigest()
+
+
+def test_probe_retains_child_exit_with_non_utf8_output_and_distinguishes_literal_argv(tmp_path, monkeypatch):
+    repo, env, base, tree = _two_file_guard_repo(tmp_path)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    source = "import sys; sys.stdout.buffer.write(bytes([255])); import a; assert a.f(1) == 1"
+    command = [sys.executable, "-c", source, "$COPY/a.py", str(repo / "a.py")]
+    doc = fg.run_probe(task="flows-209eba", base_commit=base, head_tree=tree, root=repo,
+                       files=["a.py"], diff_scope=False, command=command)
+    assert doc["command"] == command
+    _, baseline, canary, mutant = doc["execution"]["phases"]
+    assert baseline["result"] == "passed"
+    assert baseline["child"]["exit_code"] == 0 and mutant["child"]["exit_code"] == 1
+    assert mutant["result"] == "killed" and canary["result"] == "loaded"
+    assert baseline["launch"]["argv"][-2:] == ["$LITERAL:$COPY/a.py", "$COPY/a.py"]
+    assert fg.check_stochastic_receipt(doc) == []
+
+
+@pytest.mark.parametrize("operation", ["restore", "cleanup"])
+def test_probe_bounds_restoration_and_phase_cleanup(tmp_path, monkeypatch, operation):
+    repo, env, base, tree = _two_file_guard_repo(tmp_path)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    if operation == "restore":
+        replace = fg._replace_bytes
+
+        def slow_restore(handle, data):
+            if b"if x > 0:" in data and b"flow-probe canary" not in data:
+                time.sleep(2.5)
+            replace(handle, data)
+
+        monkeypatch.setattr(fg, "_replace_bytes", slow_restore)
+    else:
+        remove = shutil.rmtree
+
+        def slow_cleanup(path, *args, **kwargs):
+            if Path(path).name.startswith("phase-"):
+                time.sleep(2.5)
+            return remove(path, *args, **kwargs)
+
+        monkeypatch.setattr(shutil, "rmtree", slow_cleanup)
+    started = time.monotonic()
+    receipt = fg.run_probe(task="flows-209eba", base_commit=base, head_tree=tree, root=repo,
+                           files=["a.py"], diff_scope=False, max_seconds=1,
+                           disposition="deferred_with_reason: controlled slow filesystem",
+                           command=[sys.executable, "-c", "import a; assert a.f(1) == 1"])
+    assert time.monotonic() - started < 2
+    timed_out = next(p for p in receipt["execution"]["phases"] if p["result"] == "timeout")
+    assert timed_out["stage"] == "verification" and timed_out["child"] is not None
+    assert fg.check_stochastic_receipt(receipt) == []
+
+
 def _two_file_guard_repo(tmp_path):
     repo = tmp_path / "repo"
     env = _init_isolated_git_repo(repo, tmp_path)
@@ -2086,6 +2314,26 @@ def test_probe_materializes_literal_blob_and_ignores_replacement_refs(tmp_path):
     assert [o["result"] for o in json.loads(output.read_text())["outcomes"]] == ["killed"]
 
 
+def test_probe_records_an_operational_failure_before_tree_verification(tmp_path, monkeypatch):
+    repo, env, base, tree = _two_file_guard_repo(tmp_path)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+
+    def unavailable(_repo):
+        raise fg.state_command.WhereError("tasks where failed: fixture registry unavailable")
+
+    monkeypatch.setattr(fg.state_command, "project_at", unavailable)
+    receipt = fg.run_probe(task="flows-209eba", base_commit=base, head_tree=tree, root=repo,
+                           files=["a.py"], diff_scope=False, command=["true"],
+                           disposition="deferred_with_reason: fixture registry unavailable")
+    assert receipt["head_tree"] == tree and receipt["execution"]["verified_tree"] is None
+    assert receipt["chosen"] == [] and receipt["pool"] is None
+    assert receipt["execution"]["phases"][0]["result"] == "infra_error"
+    assert receipt["preparation_error"]["stage"] == "fingerprint"
+    assert "fixture registry unavailable" in receipt["preparation_error"]["detail"]
+    assert fg.check_stochastic_receipt(receipt) == []
+
+
 def test_probe_missing_promisor_blob_does_not_fetch_or_launch(tmp_path, monkeypatch):
     origin = tmp_path / "origin"
     repo = tmp_path / "repo"
@@ -2126,10 +2374,14 @@ def test_probe_missing_promisor_blob_does_not_fetch_or_launch(tmp_path, monkeypa
 
     monkeypatch.setattr(fg.probe_source, "materialize", observe)
     launched = tmp_path / "launched"
-    with pytest.raises(ValueError, match="git cat-file failed"):
-        fg.run_probe(task="flows-209eba", base_commit=base, head_tree=tree, root=repo,
-                     files=["mod.py"], diff_scope=False,
-                     command=[sys.executable, "-c", f"from pathlib import Path; Path({str(launched)!r}).touch()"])
+    receipt = fg.run_probe(task="flows-209eba", base_commit=base, head_tree=tree, root=repo,
+                           files=["mod.py"], diff_scope=False,
+                           disposition="deferred_with_reason: local submodule object unavailable",
+                           command=[sys.executable, "-c", f"from pathlib import Path; Path({str(launched)!r}).touch()"])
+    assert receipt["execution"]["verified_tree"] == tree
+    assert receipt["execution"]["phases"][0]["stage"] == "materialization"
+    assert "git cat-file failed" in receipt["outcomes"][0]["rationale"]
+    assert fg.check_stochastic_receipt(receipt) == []
     assert not missing_marker.exists() and not launched.exists()
     assert before.read_text() == _git_out(objects, sub, env)
 

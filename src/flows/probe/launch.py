@@ -6,7 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from flows.probe_execution import mapping_digest, registry_bytes
+from flows.probe.execution import encode_literal_arg, mapping_digest, registry_bytes
 
 __all__ = ["prepare_launch", "project_registration"]
 
@@ -158,6 +158,7 @@ def prepare_launch(
                       "origin": "copy" if invocation.startswith("$COPY/") else "external"}
     except (OSError, ValueError) as exc:
         resolution = {"error": str(exc).replace(str(copy) + "/", "$COPY/")}
-    observation = {"cwd": normalize(str(cwd)), "argv": [normalize(arg) for arg in argv],
+    observed_argv = [normalize(arg) if normalize(arg) != arg else encode_literal_arg(arg) for arg in argv]
+    observation = {"cwd": normalize(str(cwd)), "argv": observed_argv,
                    "env": encoded, "env_sha256": mapping_digest(encoded), "resolution": resolution}
     return argv, env, observation

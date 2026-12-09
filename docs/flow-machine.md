@@ -210,8 +210,9 @@ origin precedes Git discovery. Select the narrowest command covering the
 sample and estimate the cost of one baseline, one canary per sampled file and
 one run per candidate. Include headroom for preparation and verification.
 A timeout before selection records its stop stage in `preparation_timeout`
-and leaves the pool, selection and effective sample size null. A timeout
-after selection retains the selected candidates. One preparation phase is
+and leaves the pool, selection and effective sample size null. If fingerprinting
+or selection stops on an operational error, `preparation_error` records its
+stage and diagnostic. A stop after selection retains the selected candidates. One preparation phase is
 sufficient for an empty pool, which is `not-applicable` after verification.
 Incomplete receipts need an explicit disposition.
 
@@ -250,14 +251,19 @@ See the [implementing step's wrapper](../skills/flow/nodes/implementing.md#stoch
 Times are seconds rounded to milliseconds. The checker allows 0.002 seconds
 for comparisons involving independently rounded values. Child time can include
 termination after the deadline. A verification-stage timeout records any child
-already observed. The top-level outcome exit code can use the compatibility
-sentinel 124 even when the child returned a different status.
+already observed. A blocked mutant inherits the baseline's child duration
+and status when its baseline fails. A canary-blocked mutant carries the
+canary status with zero elapsed seconds. The top-level outcome exit code can
+use the compatibility sentinel 124 even when the child returned a different
+status. A separate bounded cleanup grace handles interrupted copies.
 
 The launch mapping uses `$COPY`, `$HOME`, `$TMP` and `$BYTECODE` for the
 runner-owned directories. Paths under these roots are normalized at component
 boundaries. The runner normalizes the copied paths in effective argv, cwd and
-resolved program paths. A shell argument remains text. External path values
-retain their spelling. The mapping's SHA-256 covers its UTF-8 JSON with sorted
+resolved program paths. A shell argument remains text. An argv value that
+literally equals `$COPY`, starts with `$COPY/` or starts with `$LITERAL:`
+is escaped by prepending `$LITERAL:`. The original requested command retains
+its literal arguments. External path values retain their spelling. The mapping's SHA-256 covers its UTF-8 JSON with sorted
 keys, no separator whitespace and unescaped Unicode. Wrapper identity covers
 the immediate executable and the supplied arguments. A cache path identifies
 its location and settings. Future outcomes also depend on the actual cache

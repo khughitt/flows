@@ -32,11 +32,12 @@
           "pool": { "properties": { "kind": { "const": "guard_mutations" }, "ordered_candidates_ref": { "type": "null" } } }
         }
       },
-      "else": { "not": { "required": ["execution"] } }
+      "else": { "not": { "anyOf": [{ "required": ["execution"] }, { "required": ["preparation_error"] }] } }
     },
     {
-      "if": { "required": ["preparation_timeout"] },
+      "if": { "anyOf": [{ "required": ["preparation_timeout"] }, { "required": ["preparation_error"] }] },
       "then": {
+        "not": { "required": ["preparation_timeout", "preparation_error"] },
         "properties": {
           "status": { "const": "incomplete" }, "pool": { "type": "null" }, "selection": { "type": "null" },
           "budget": { "properties": { "effective_k": { "type": "null" } } },
@@ -59,6 +60,15 @@
   ],
   "additionalProperties": false,
   "properties": {
+    "preparation_error": {
+      "type": "object",
+      "required": ["stage", "detail"],
+      "additionalProperties": false,
+      "properties": {
+        "stage": { "enum": ["fingerprint", "selection"] },
+        "detail": { "$ref": "#/$defs/label" }
+      }
+    },
     "preparation_timeout": { "enum": ["discovery", "enumeration", "fingerprint", "selection"] },
     "schema": { "enum": [1, 2, 3] },
     "execution": { "$ref": "#/$defs/execution" },
