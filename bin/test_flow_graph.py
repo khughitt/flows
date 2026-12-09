@@ -1135,8 +1135,7 @@ def test_run_probe_runs_the_check_from_its_cwd(tmp_path):
 
 
 def test_run_probe_reports_infra_error_when_the_check_imports_outside_the_copy(tmp_path):
-    """A copied virtualenv's editable install names the original source, so the
-    check never loads the mutated copy: report infra_error, never survived."""
+    """An explicitly selected external import does not load the mutated copy."""
     repo = tmp_path / "repo"
     env = _init_isolated_git_repo(repo, tmp_path)
     pkg = repo / "src" / "pkg"
@@ -1156,7 +1155,7 @@ def test_run_probe_reports_infra_error_when_the_check_imports_outside_the_copy(t
     site_dir = repo / ".venv" / "site"
     site_dir.mkdir(parents=True)
     (site_dir / "_pkg_editable.pth").write_text(f"{repo / 'src'}\n")
-    check = "import site; site.addsitedir('.venv/site'); import pkg.mod as m; assert m.f(1) == 1"
+    check = f"import site; site.addsitedir({str(site_dir)!r}); import pkg.mod as m; assert m.f(1) == 1"
 
     def probe(out, *prefix):
         return subprocess.run(
@@ -1752,6 +1751,129 @@ def test_run_probe_selects_from_the_covered_tree_not_only_the_committed_range(tm
     assert r.returncode == 1 and not out.exists(), "receipt must refuse a different covered tree"
 
 
+@pytest.mark.parametrize("damage", ["none", "covered", "replace_plant"])
+def test_probe_phases_start_clean_and_verify_the_final_mutant(tmp_path, damage):
+    repo = tmp_path / "repo"
+    env = _init_isolated_git_repo(repo, tmp_path)
+    (repo / "mod.py").write_text("def f(x):\n    if x:\n        return 1\n    return 0\n")
+    (repo / ".gitignore").write_text("stray\nignored\n")
+    (repo / "input.txt").write_text("original")
+    (repo / "ignored").touch()
+    _git_out(["add", "-A"], repo, env)
+    _git_out(["commit", "-qm", "fixture"], repo, env)
+    base = _git_out(["rev-parse", "HEAD"], repo, env)
+    tree = _git_out(["write-tree"], repo, env)
+    output = tmp_path / "receipt.json"
+    check = tmp_path / "check.py"
+    check.write_text(
+        "from pathlib import Path\n"
+        "assert not Path('stray').exists(), 'state leaked from another phase'\n"
+        "assert not Path('ignored').exists(), 'ignored source was copied'\n"
+        "Path('stray').touch()\n"
+        "import mod\n"
+        "if mod.f(True) == 0:\n"
+        + {"none": "", "covered": "    Path('input.txt').write_text('changed')\n",
+           "replace_plant": "    p = Path('mod.py'); data = p.read_bytes(); p.unlink(); p.write_bytes(data)\n"}[damage]
+        + "    raise AssertionError('mutant failed')\n"
+    )
+    command = [sys.executable, str(SCRIPT), "run-probe", "--task", "flows-209eba",
+               "--base", base, "--head-tree", tree, "--no-git-diff", "--file", "mod.py",
+               "--output", str(output), "--disposition", "deferred_with_reason: test corruption",
+               "--", sys.executable, str(check)]
+    result = subprocess.run(command, cwd=repo, env=env, text=True, capture_output=True)
+    assert output.exists(), result.stderr
+    outcome, = json.loads(output.read_text())["outcomes"]
+    assert outcome["result"] == ("killed" if damage == "none" else "infra_error"), outcome
+    assert outcome["exit_code"] == 1
+    if damage != "none":
+        assert "integrity" in outcome["rationale"]
+
+
+def test_probe_materializes_literal_blob_and_ignores_replacement_refs(tmp_path):
+    repo = tmp_path / "repo"
+    env = _init_isolated_git_repo(repo, tmp_path)
+    (repo / "mod.py").write_text("def f(x):\n    if x:\n        return 1\n    return 0\n")
+    data = repo / "data.txt"
+    data.write_text("$Format:%H$\n")
+    (repo / ".gitattributes").write_text("data.txt text eol=lf export-subst\n")
+    (repo / "alias").symlink_to("data.txt")
+    prog = repo / "tool"
+    prog.write_text("#!/bin/sh\nexit 0\n")
+    prog.chmod(0o755)
+    _git_out(["add", "-A"], repo, env)
+    _git_out(["commit", "-qm", "fixture"], repo, env)
+    base = _git_out(["rev-parse", "HEAD"], repo, env)
+    tree = _git_out(["write-tree"], repo, env)
+    substitute = tmp_path / "substitute"
+    substitute.write_text("replacement")
+    replacement = _git_out(["hash-object", "-w", str(substitute)], repo, env)
+    _git_out(["replace", f"{base}:data.txt", replacement], repo, env)
+    data.write_bytes(b"$Format:%H$\r\n")
+    # Neither the checkout representation nor the replacement is the pinned blob.
+    check = (
+        "from pathlib import Path; import os; "
+        "assert Path('alias').is_symlink() and Path('alias').read_bytes() == b'$Format:%H$\\n'; "
+        "assert os.access('tool', os.X_OK); import mod; assert mod.f(True) == 1"
+    )
+    output = tmp_path / "receipt.json"
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "run-probe", "--task", "flows-209eba",
+         "--base", base, "--head-tree", tree, "--no-git-diff", "--file", "mod.py",
+         "--output", str(output), "--", sys.executable, "-c", check],
+        cwd=repo, env=env, text=True, capture_output=True,
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert [o["result"] for o in json.loads(output.read_text())["outcomes"]] == ["killed"]
+
+
+def test_probe_missing_promisor_blob_does_not_fetch_or_launch(tmp_path, monkeypatch):
+    origin = tmp_path / "origin"
+    repo = tmp_path / "repo"
+    env = _init_isolated_git_repo(origin, tmp_path)
+    missing_marker = tmp_path / "contact"
+    upload_pack = tmp_path / "upload-pack"
+    upload_pack.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(missing_marker))}\nexit 1\n")
+    upload_pack.chmod(0o755)
+    (origin / "data").write_text("local pin input")
+    _git_out(["add", "-A"], origin, env)
+    _git_out(["commit", "-qm", "pin"], origin, env)
+    _init_isolated_git_repo(repo, tmp_path)
+    (repo / "mod.py").write_text("if x: pass\n")
+    _git_out(["-c", "protocol.file.allow=always", "submodule", "add", "-q", str(origin), "sub"], repo, env)
+    _git_out(["add", "-A"], repo, env)
+    _git_out(["commit", "-qm", "fixture"], repo, env)
+    base = _git_out(["rev-parse", "HEAD"], repo, env)
+    tree = _git_out(["write-tree"], repo, env)
+    sub = repo / "sub"
+    oid = _git_out(["rev-parse", "HEAD:data"], sub, env)
+    storage = Path(_git_out(["rev-parse", "--absolute-git-dir"], sub, env)) / "objects"
+    # Remove a loose object from the fixture clone, not from the origin.
+    (storage / oid[:2] / oid[2:]).unlink()
+    _git_out(["config", "remote.origin.url", origin.as_uri()], sub, env)
+    _git_out(["config", "remote.origin.promisor", "true"], sub, env)
+    _git_out(["config", "remote.origin.uploadpack", str(upload_pack)], sub, env)
+    missing = subprocess.run(["git", "--no-lazy-fetch", "cat-file", "-e", oid], cwd=sub, env=env)
+    assert missing.returncode != 0
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    objects = ["--no-lazy-fetch", "cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]
+    before = tmp_path / "after-fingerprint"
+    original = fg.probe_source.materialize
+
+    def observe(*args):
+        before.write_text(_git_out(objects, sub, env))
+        return original(*args)
+
+    monkeypatch.setattr(fg.probe_source, "materialize", observe)
+    launched = tmp_path / "launched"
+    with pytest.raises(ValueError, match="git cat-file failed"):
+        fg.run_probe(task="flows-209eba", base_commit=base, head_tree=tree, root=repo,
+                     files=["mod.py"], diff_scope=False,
+                     command=[sys.executable, "-c", f"from pathlib import Path; Path({str(launched)!r}).touch()"])
+    assert not missing_marker.exists() and not launched.exists()
+    assert before.read_text() == _git_out(objects, sub, env)
+
+
 @pytest.mark.parametrize("layout", ["ordinary", "linked", "submodule"])
 def test_run_probe_refuses_when_baseline_changes_other_covered_input(tmp_path, layout):
     repo = tmp_path / "repo"
@@ -1791,13 +1913,17 @@ def test_run_probe_refuses_when_baseline_changes_other_covered_input(tmp_path, l
     probe_env = dict(env, GIT_INDEX_FILE=str(tmp_path / "unused-index"),
                      GIT_DIR=str(tmp_path / "unused-git"), GIT_OBJECT_DIRECTORY=str(tmp_path / "unused-objects"))
     result = subprocess.run(command, cwd=repo, env=probe_env, text=True, capture_output=True)
-    assert result.returncode == 1 and "copy does not match" in result.stderr
-    assert not out.exists()
+    assert result.returncode == 1 and out.is_file(), (result.stdout, result.stderr)
+    receipt = json.loads(out.read_text())
+    assert receipt["status"] == "incomplete"
+    assert receipt["outcomes"][0]["result"] == "infra_error"
+    assert receipt["outcomes"][0]["exit_code"] == 0
+    assert "integrity" in receipt["outcomes"][0]["rationale"]
     assert (repo / input_path).read_text() == "baseline"
     assert _git_out(objects, source, env) == before
 
 
-def test_run_probe_times_out_copy_verification_once_for_remaining_candidates(tmp_path):
+def test_run_probe_times_out_copy_verification_once_for_remaining_candidates(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     env = _init_isolated_git_repo(repo, tmp_path)
     (repo / "mod.py").write_text("if a: pass\nif b: pass\nif c: pass\n")
@@ -1805,35 +1931,23 @@ def test_run_probe_times_out_copy_verification_once_for_remaining_candidates(tmp
     _git_out(["commit", "-qm", "fixture"], repo, env)
     base = _git_out(["rev-parse", "HEAD"], repo, env)
     tree = _git_out(["write-tree"], repo, env)
-    # A slow Git read in verification after the baseline. Its child would record
-    # completion if it survived past the remaining budget.
-    git = shutil.which("git", path=env["PATH"])
-    assert git
-    wrappers = tmp_path / "commands"
-    wrappers.mkdir()
-    wrapper = wrappers / "git"
-    baseline = tmp_path / "baseline"
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
     starts = tmp_path / "verification-starts"
     finished = tmp_path / "verification-finished"
-    wrapper.write_text(
-        "#!/bin/sh\n"
-        f"if test -e {shlex.quote(str(baseline))}; then\n"
-        f"  echo start >> {shlex.quote(str(starts))}\n"
-        f"  (sleep 2; touch {shlex.quote(str(finished))}) &\n"
-        "  wait\n"
-        "fi\n"
-        f'exec {shlex.quote(git)} "$@"\n'
-    )
-    wrapper.chmod(0o755)
-    out = tmp_path / "timeout.json"
-    command = [sys.executable, str(SCRIPT), "run-probe", "--task", "flows-209eba",
-               "--base", base, "--head-tree", tree, "--file", "mod.py", "--no-git-diff",
-               "--timeout-s", "1", "--output", str(out), "--",
-               sys.executable, "-c", f"from pathlib import Path; Path({str(baseline)!r}).touch()"]
-    result = subprocess.run(command, cwd=repo, env={**env, "PATH": str(wrappers) + os.pathsep + env["PATH"]},
-                            text=True, capture_output=True, timeout=5)
-    assert result.returncode == 1 and out.is_file(), result.stderr
-    assert [o["result"] for o in json.loads(out.read_text())["outcomes"]] == ["timeout"] * 3
+
+    def slow_verification(*_args):
+        with starts.open("a") as log:
+            log.write("start\n")
+        subprocess.run([sys.executable, "-c",
+                        "import pathlib,sys,time; time.sleep(2); pathlib.Path(sys.argv[1]).touch()",
+                        str(finished)], env=env, check=True)
+
+    monkeypatch.setattr(fg.probe_source, "verify_copy", slow_verification)
+    receipt = fg.run_probe(task="flows-209eba", base_commit=base, head_tree=tree, root=repo,
+                           files=["mod.py"], diff_scope=False, max_seconds=1,
+                           command=[sys.executable, "-c", "pass"])
+    assert [o["result"] for o in receipt["outcomes"]] == ["timeout"] * 3
     assert starts.read_text().splitlines() == ["start"]
     time.sleep(1.5)
     assert not finished.exists()
@@ -1856,7 +1970,7 @@ def test_preparation_shares_probe_deadline(phase, tmp_path, monkeypatch):
     elif phase == "fingerprint":
         owner, name = fg.state_command, "fingerprint"
     else:
-        owner, name = shutil, "copytree"
+        owner, name = fg.probe_source, "materialize"
     original = getattr(owner, name)
     completed = tmp_path / "late-child"
 

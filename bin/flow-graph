@@ -48,6 +48,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT / "src"))
 
+from flows import probe_source  # noqa: E402
 from flows.probe_execution import check_execution  # noqa: E402
 from flows.commands import state as state_command  # noqa: E402
 from flows.flow_format import check as flow_check, directory as flow_directory  # noqa: E402
@@ -427,7 +428,8 @@ def parse_unified_diff_added_lines(diff_text: str) -> set[int]:
 
 
 def _probe_git(root: Path, *args: str, env: dict | None = None, deadline: float | None = None) -> bytes:
-    command = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", *args]
+    command = ["git", "--no-replace-objects", "--no-lazy-fetch",
+               "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", *args]
     if deadline is None:
         result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=False)
         rc, stdout, stderr = result.returncode, result.stdout, result.stderr
@@ -635,48 +637,6 @@ def _remap_command_for_sandbox(command: list[str], root_resolved: Path, sandbox_
     return remapped
 
 
-def _verify_probe_copy(repo: Path, copy: Path, tree: str, exclude: tuple[str, ...], deadline: float) -> None:
-    """Compare the copy, writing only to a temporary Git repository."""
-    def git(cwd, *args, env=None):
-        return _probe_git(cwd, *args, env=env, deadline=deadline)
-
-    omitted = [f":(exclude,literal){path}" for path in exclude]
-    for rel, mode, oid in _tree_entries(repo, tree, deadline):
-        if mode == "160000":
-            sub = repo / rel
-            if not (sub / ".git").exists() or git(sub, "rev-parse", "HEAD").strip().decode() != oid:
-                raise ValueError(f"probe cannot verify submodule {rel} at {oid}")
-            child_tree = git(sub, "rev-parse", f"{oid}^{{tree}}").decode().strip()
-            _verify_probe_copy(sub, copy / rel, child_tree, (), deadline)
-            omitted.append(f":(exclude,literal){rel}")
-
-    with tempfile.TemporaryDirectory() as scratch:
-        private = Path(scratch)
-        common = Path(os.fsdecode(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")).rstrip("\n"))
-        source_git = Path(os.fsdecode(git(repo, "rev-parse", "--absolute-git-dir")).rstrip("\n"))
-        git(private, "init", "-q", "--bare", "--template=", ".")
-        # A relative alternate needs no path-list quoting. Linked worktrees
-        # share the common object store, while each submodule has its own.
-        (private / "source-objects").symlink_to(common / "objects")
-        (private / "objects/info/alternates").write_text("../source-objects\n")
-        (private / "info").mkdir(exist_ok=True)
-        for name in ("exclude", "attributes"):
-            source = common / "info" / name
-            if source.is_file():
-                shutil.copyfile(source, private / "info" / name)
-        for config in (common / "config", source_git / "config.worktree"):
-            if config.is_file():
-                git(private, "config", "--file", str(private / "config"), "--add", "include.path", str(config))
-        env = dict(os.environ, GIT_DIR=scratch, GIT_WORK_TREE=str(copy))
-
-        git(copy, "read-tree", tree, env=env)
-        git(copy, "add", "-A", "--", ".", *omitted, env=env)
-        if exclude:
-            git(copy, "rm", "-r", "-q", "-f", "--cached", "--ignore-unmatch", "--", *exclude, env=env)
-        if git(copy, "write-tree", env=env).decode().strip() != tree:
-            raise ValueError("probe copy does not match the covered tree")
-
-
 def _mutated_probe_file(sandbox: Path, candidate: dict):
     def mutate(original: bytes) -> bytes:
         lines = original.decode("utf-8").splitlines(keepends=True)
@@ -726,6 +686,15 @@ def _rewritten_probe_file(sandbox: Path, rel: str, blob: str, rewrite):
         try:
             _replace_bytes(handle, rewritten)
             yield
+            try:
+                current = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
+                handle.seek(0)
+                valid = (os.path.samestat(info, current) and current.st_mode == info.st_mode
+                         and current.st_nlink == 1 and handle.read(len(rewritten) + 1) == rewritten)
+            except FileNotFoundError:
+                valid = False
+            if not valid:
+                raise probe_source.IntegrityError(f"planted path changed: {rel}")
         finally:
             _replace_bytes(handle, original)
 
@@ -739,54 +708,57 @@ def _replace_bytes(handle, data: bytes) -> None:
 
 def _prepare_probe(scratch, deadline, root, files, base_commit, head_tree, diff_scope, task, requested_k):
     """Publish a complete selection before copying. The controller owns all temporary files."""
-    os.setsid()
     tempfile.tempdir = str(scratch)
-    os.environ["TMPDIR"] = str(scratch)
-    try:
-        cands = enumerate_guard_mutations(files, root, base_commit, head_tree, diff_scope=diff_scope)
-        (scratch / "fingerprint").touch()
-        if state_command.fingerprint(root) != head_tree:
-            raise ValueError("--head-tree differs from the current covered tree")
-        (scratch / "selection").touch()
-        cand_by_id = {c["id"]: c for c in cands}
-        ordered_candidates = [c["id"] for c in cands]
-        pool_sha256 = hashlib.sha256(
-            json.dumps(ordered_candidates, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-        ).hexdigest()
-        effective_k = min(requested_k, len(ordered_candidates))
-        seed = f"{task}:{head_tree}:{pool_sha256}"
-        chosen = rank_candidates_sha256(seed, ordered_candidates, requested_k) if effective_k > 0 else []
-        selection = {
-            "pool": ordered_candidates, "digest": pool_sha256, "seed": seed,
-            "candidates": [cand_by_id[cid] for cid in chosen],
-        }
-        pending = scratch / "selected.tmp"
-        pending.write_text(json.dumps(selection))
-        if time.monotonic() >= deadline:
-            return
-        pending.rename(scratch / "selected.json")
-        if chosen:
-            (scratch / "excluded.json").write_text(json.dumps(state_command.excluded(root)))
-            shutil.copytree(root, scratch / "tree", symlinks=True,
-                            ignore=shutil.ignore_patterns(*PROBE_COPY_OMITS))
-    except Exception as error:
-        (scratch / "error").write_text(str(error))
-        raise SystemExit(1) from None
+    os.environ.update(TMPDIR=str(scratch), GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1")
+    cands = enumerate_guard_mutations(files, root, base_commit, head_tree, diff_scope=diff_scope)
+    (scratch / "fingerprint").touch()
+    if state_command.fingerprint(root) != head_tree:
+        raise ValueError("--head-tree differs from the current covered tree")
+    (scratch / "verified-tree").touch()
+    (scratch / "selection").touch()
+    cand_by_id = {c["id"]: c for c in cands}
+    ordered_candidates = [c["id"] for c in cands]
+    pool_sha256 = hashlib.sha256(
+        json.dumps(ordered_candidates, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+    effective_k = min(requested_k, len(ordered_candidates))
+    seed = f"{task}:{head_tree}:{pool_sha256}"
+    chosen = rank_candidates_sha256(seed, ordered_candidates, requested_k) if effective_k > 0 else []
+    selection = {
+        "pool": ordered_candidates, "digest": pool_sha256, "seed": seed,
+        "candidates": [cand_by_id[cid] for cid in chosen],
+    }
+    pending = scratch / "selected.tmp"
+    pending.write_text(json.dumps(selection))
+    if time.monotonic() >= deadline:
+        return
+    pending.rename(scratch / "selected.json")
+    if chosen:
+        (scratch / "materialization").touch()
+        probe_source.materialize(root, scratch / "tree", head_tree, _probe_git, _tree_entries)
 
 
-def _wait_for_preparation(scratch, deadline, *args) -> bool:
-    # Git, tasks and their descendants share the worker's process group. Keeping
-    # the tree and temporary fingerprint index under scratch lets the owner clean
-    # up after even an interrupted filesystem copy or unresponsive helper.
+def _work_until(scratch, deadline, action, *args) -> bool:
+    """Bound filesystem and Git operations and reap any children in the worker group."""
     if time.monotonic() >= deadline:
         return False
-    worker = multiprocessing.get_context("fork").Process(target=_prepare_probe, args=(scratch, deadline, *args))
+    error = scratch / "error"
+    error.unlink(missing_ok=True)
+
+    def work():
+        os.setsid()
+        try:
+            action(*args)
+        except (OSError, ValueError, state_command.DirtySubmodule, state_command.WhereError) as exc:
+            error.write_text(str(exc))
+            raise SystemExit(1) from None
+
+    worker = multiprocessing.get_context("fork").Process(target=work)
     worker.start()
     try:
         worker.join(max(0, deadline - time.monotonic()))
         if worker.exitcode not in (None, 0):
-            error = scratch / "error"
-            raise ValueError(error.read_text() if error.exists() else f"probe preparation exited {worker.exitcode}")
+            raise ValueError(error.read_text() if error.exists() else f"probe worker exited {worker.exitcode}")
         return worker.exitcode == 0 and time.monotonic() < deadline
     finally:
         try:
@@ -797,6 +769,12 @@ def _wait_for_preparation(scratch, deadline, *args) -> bool:
             worker.kill()
         worker.join()
         worker.close()
+
+
+def _make_phase_copy(template: Path, phase: Path) -> None:
+    for dirname in ("home", "tmp", "pycache"):
+        (phase / dirname).mkdir()
+    shutil.copytree(template, phase / "tree", symlinks=True)
 
 
 def _probe_cwd(root: Path, value: str) -> str:
@@ -882,7 +860,8 @@ def run_probe(
         root_resolved = root.resolve()
         if tmp_dir.resolve().is_relative_to(root_resolved):
             raise ValueError("probe scratch must be outside the source checkout")
-        prepared = _wait_for_preparation(tmp_dir, deadline, root_resolved, files, base_commit, head_tree,
+        prepared = _work_until(tmp_dir, deadline, _prepare_probe, tmp_dir, deadline,
+                               root_resolved, files, base_commit, head_tree,
                                          diff_scope, task, requested_k)
         selected = tmp_dir / "selected.json"
         if not selected.is_file():
@@ -897,35 +876,41 @@ def run_probe(
         chosen = list(cand_by_id)
         effective_k = len(chosen)
         if chosen:
-            sandbox_dir = tmp_dir / "tree"
-            pycache_dir = tmp_dir / "pycache"
-            excluded = json.loads((tmp_dir / "excluded.json").read_text()) if prepared else ()
-            sandbox_cmd = _remap_command_for_sandbox(command, root_resolved, sandbox_dir)
-            sub_env = os.environ.copy()
-            sub_env["PYTHONDONTWRITEBYTECODE"] = "1"
-            sub_env["PYTHONPYCACHEPREFIX"] = str(pycache_dir)
-            existing_pp = sub_env.get("PYTHONPATH", "")
-            sub_env["PYTHONPATH"] = f"{sandbox_dir}{os.pathsep}{existing_pp}" if existing_pp else str(sandbox_dir)
+            template = tmp_dir / "tree"
 
             def run_check(rewrite=nullcontext):
-                started = time.monotonic()
+                phase = Path(tempfile.mkdtemp(prefix="phase-", dir=tmp_dir))
+                sandbox_dir = phase / "tree"
+                rc, stdout, stderr, elapsed = None, "", "", 0.0
+                integrity = None
+                if not _work_until(tmp_dir, deadline, _make_phase_copy, template, phase):
+                    return rc, stdout, stderr, elapsed, True, integrity
+                sandbox_cmd = _remap_command_for_sandbox(command, root_resolved, sandbox_dir)
+                sub_env = dict(os.environ, HOME=str(phase / "home"), TMPDIR=str(phase / "tmp"),
+                               PYTHONDONTWRITEBYTECODE="1", PYTHONPYCACHEPREFIX=str(phase / "pycache"))
+                existing_pp = sub_env.get("PYTHONPATH")
+                sub_env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(sandbox_dir), existing_pp)))
                 try:
-                    if started < deadline:
-                        _verify_probe_copy(root_resolved, sandbox_dir, head_tree, excluded, deadline)
-                    if time.monotonic() < deadline:
-                        with rewrite():
-                            return _run_bounded_command(sandbox_cmd, sandbox_dir / cwd_label, sub_env, deadline)
-                except TimeoutError:
-                    pass
-                return None, "", "probe verification deadline expired", round(time.monotonic() - started, 3), True
+                    with rewrite(sandbox_dir):
+                        rc, stdout, stderr, elapsed, timed_out = _run_bounded_command(
+                            sandbox_cmd, sandbox_dir / cwd_label, sub_env, deadline)
+                except probe_source.IntegrityError as exc:
+                    integrity = f"probe integrity check failed: {exc}"
+                if not timed_out:
+                    try:
+                        if not _work_until(tmp_dir, deadline, probe_source.verify_copy, template, sandbox_dir):
+                            return rc, stdout, stderr or "probe verification deadline expired", elapsed, True, None
+                    except ValueError as exc:
+                        integrity = f"probe integrity check failed: {exc}"
+                return rc, stdout, stderr, elapsed, timed_out, integrity
 
             try:
                 if prepared:
-                    base_rc, base_out, base_err, base_elapsed, base_to = run_check()
+                    base_rc, base_out, base_err, base_elapsed, base_to, base_integrity = run_check(lambda _: nullcontext())
                 else:
-                    base_rc, base_out, base_err, base_elapsed, base_to = None, "", "", 0.0, True
-            except OSError as e:
-                base_rc, base_out, base_err, base_elapsed, base_to = 127, "", str(e), 0.0, False
+                    base_rc, base_out, base_err, base_elapsed, base_to, base_integrity = None, "", "", 0.0, True, None
+            except (OSError, ValueError) as exc:
+                base_rc, base_out, base_err, base_elapsed, base_to, base_integrity = 127, "", str(exc), 0.0, False, None
 
             if base_to:
                 has_incomplete = True
@@ -945,7 +930,7 @@ def run_probe(
                             "counterexample": None,
                         }
                     )
-            elif base_rc != 0:
+            elif base_rc != 0 or base_integrity:
                 has_incomplete = True
                 for cid in chosen:
                     cand = cand_by_id[cid]
@@ -958,7 +943,7 @@ def run_probe(
                             "test_or_check": fallback_check,
                             "exit_code": base_rc if base_rc is not None else 127,
                             "elapsed_s": base_elapsed,
-                            "rationale": (f"Unmutated baseline check failed (exit {base_rc}); "
+                            "rationale": base_integrity or (f"Unmutated baseline check failed (exit {base_rc}); "
                                           f"output tail: {_output_tail(base_out, base_err)}"),
                             "counterexample": None,
                         }
@@ -967,10 +952,12 @@ def run_probe(
                 for rel in dict.fromkeys(cand_by_id[cid]["file"] for cid in chosen):
                     blob = next(cand_by_id[cid]["blob"] for cid in chosen if cand_by_id[cid]["file"] == rel)
                     try:
-                        rc, _, _, elapsed, timed_out = run_check(lambda: _canary_probe_file(sandbox_dir, rel, blob))
-                        result = "timeout" if timed_out else "not_loaded" if rc == 0 else "loaded"
+                        rc, _, _, elapsed, timed_out, integrity = run_check(
+                            lambda copy: _canary_probe_file(copy, rel, blob))
+                        result = ("timeout" if timed_out else "infra_error" if integrity
+                                  else "not_loaded" if rc == 0 else "loaded")
                         exit_code = 124 if timed_out else rc
-                    except OSError:
+                    except (OSError, ValueError):
                         result, exit_code, elapsed = "infra_error", 127, 0.0
                     canaries.append({"file": rel, "result": result, "exit_code": exit_code, "elapsed_s": elapsed})
                 canary_by_file = {c["file"]: c for c in canaries}
@@ -982,8 +969,8 @@ def run_probe(
                         outcomes.append(_unloaded_canary_outcome(cand, canary, fallback_check))
                         continue
                     try:
-                        rc, out_str, err_str, elapsed, timed_out = run_check(
-                            lambda: _mutated_probe_file(sandbox_dir, cand))
+                        rc, out_str, err_str, elapsed, timed_out, integrity = run_check(
+                            lambda copy: _mutated_probe_file(copy, cand))
                         combined = out_str + "\n" + err_str
                         if timed_out:
                             has_incomplete = True
@@ -1000,7 +987,7 @@ def run_probe(
                                     "counterexample": None,
                                 }
                             )
-                        elif rc == 0:
+                        elif rc == 0 and not integrity:
                             outcomes.append(
                                 {
                                     "id": cid,
@@ -1017,7 +1004,7 @@ def run_probe(
                                     ),
                                 }
                             )
-                        elif _is_infra_failure(rc if rc is not None else 127, combined):
+                        elif integrity or _is_infra_failure(rc if rc is not None else 127, combined):
                             has_incomplete = True
                             outcomes.append(
                                 {
@@ -1028,7 +1015,7 @@ def run_probe(
                                     "test_or_check": fallback_check,
                                     "exit_code": rc if rc is not None else 127,
                                     "elapsed_s": elapsed,
-                                    "rationale": (f"Check command failed with infrastructure exit {rc}; "
+                                    "rationale": integrity or (f"Check command failed with infrastructure exit {rc}; "
                                                   f"output tail: {_output_tail(out_str, err_str)}"),
                                     "counterexample": None,
                                 }
@@ -1047,7 +1034,7 @@ def run_probe(
                                     "counterexample": None,
                                 }
                             )
-                    except OSError as e:
+                    except (OSError, ValueError) as e:
                         has_incomplete = True
                         outcomes.append(
                             {
