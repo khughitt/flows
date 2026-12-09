@@ -729,7 +729,8 @@ The record stores the source and commit alongside the covered tree. The controll
 is the recorder and the review has no credited author. The source is the controller's
 provenance claim. An optional `reviewer_claim` appears as an unverified claim.
 Relayed admission refuses `regime`, `--fallback-for` and `--dispatch-key` and obeys the
-same outstanding-dispatch guard as ordinary recording.
+same outstanding-dispatch guard and note-only refusal ("Note-only review rounds") as
+ordinary recording.
 
 The same source and input bytes replay to the same round. Changed bytes under that
 source or the identical submission under a different locator are refused. Relayed
@@ -815,7 +816,7 @@ round and judged against the parent's `plan base:` record (see State derivation)
 have a complete typed record: `round-impl-<n>.json`, `review-impl-<n>.json` and its
 `review:` note. A `review: impl round <n>` note written by hand leaves round `<n>`
 `note only`, and the gate refuses it. The note names no tree or session, so `review
-record` (typed, `--fallback-for` or `--dispatch-key`) cannot tell whether a submission is
+record` (typed, `--fallback-for`, `--dispatch-key` or `--relayed-from`) cannot tell whether a submission is
 that same review: recording it would reserve round `<n+1>` and write a second note,
 leaving round `<n>` unresolved and the review counted twice. While the highest impl round
 in that same window is note only, the writer therefore refuses an impl review, names
