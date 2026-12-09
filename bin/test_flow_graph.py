@@ -10,6 +10,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -340,6 +341,294 @@ EXAMPLE_RECEIPT = {
 }
 
 
+def _execution_receipt():
+    receipt = copy.deepcopy(EXAMPLE_RECEIPT)
+    target = "bin/flow-gate"
+    env = {
+        "PATH": "/bin", "HOME": "$HOME", "TMPDIR": "$TMP", "LC_ALL": "C", "TZ": "UTC",
+        "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPYCACHEPREFIX": "$BYTECODE",
+        "PYTHONPATH": "$COPY:$COPY/src", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+    }
+    launch = {
+        "cwd": "$COPY", "argv": ["/bin/just", *receipt["command"][1:]], "env": env,
+        "env_sha256": hashlib.sha256(json.dumps(
+            env, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest(),
+        "resolution": {"invocation": "/bin/just", "target": "/usr/bin/just",
+                       "sha256": "b" * 64, "origin": "external"},
+    }
+    outcomes = receipt["outcomes"]
+    phases = [
+        {"kind": "preparation", "subject": None, "start_s": 0, "remaining_s": 60,
+         "duration_s": 0.1, "stage": "complete", "result": "ready", "blocker": None,
+         "launch": None, "child": None},
+    ]
+    for i, (kind, subject, result, rc, elapsed) in enumerate([
+        ("baseline", None, "passed", 0, 0.2),
+        ("canary", target, "loaded", 1, 0.3),
+        ("mutant", outcomes[0]["id"], "killed", 1, 0.42),
+        ("mutant", outcomes[1]["id"], "equivalent_or_redundant", 0, 0.39),
+    ], 1):
+        phases.append({
+            "kind": kind, "subject": subject, "start_s": i, "remaining_s": 60 - i,
+            "duration_s": 0.5, "stage": "complete", "result": result, "blocker": None,
+            "launch": copy.deepcopy(launch), "child": {"start_s": i + 0.04, "duration_s": elapsed, "exit_code": rc},
+        })
+    receipt.update(schema=3, environment={"cwd": "."},
+                   canaries=[{"file": target, "result": "loaded", "exit_code": 1, "elapsed_s": 0.3}],
+                   execution={"runner": {"name": "flow-graph", "procedure": 1, "source_sha256": "a" * 64,
+                                         "python": {"implementation": "CPython", "version": "3.14.10",
+                                                    "executable": "/usr/bin/python3"}},
+                              "verified_tree": receipt["head_tree"], "registration": None,
+                              "budget_rule": "shared_monotonic_deadline", "phases": phases})
+    return receipt
+
+
+@pytest.mark.parametrize("case", ["success", "blocked", "empty", "before_selection",
+                                  "absolute", "relative", "manual", "registered"])
+def test_execution_receipt_accepts_observed_phases(case):
+    doc = _execution_receipt()
+    phases = doc["execution"]["phases"]
+    if case == "blocked":
+        phases[1].update(result="infra_error", stage="resolution", child=None)
+        phases[1]["launch"]["resolution"] = {"error": "missing program"}
+        del phases[2]
+        for row, outcome in zip(phases[2:], doc["outcomes"]):
+            row.update(result="blocked", stage="blocked", blocker="baseline", start_s=None,
+                       remaining_s=None, duration_s=0, launch=None, child=None)
+            outcome.update(result="infra_error", exit_code=127, elapsed_s=0)
+        doc.update(canaries=[], status="incomplete", disposition="deferred_with_reason: missing program")
+    if case in {"empty", "before_selection"}:
+        del phases[1:]
+        doc.update(canaries=[], chosen=[], outcomes=[])
+        if case == "empty":
+            digest = hashlib.sha256(b"[]").hexdigest()
+            doc["pool"].update(ordered_candidates=[], pool_sha256=digest)
+            doc["selection"].update(effective_k=0, seed=f"{doc['task']}:{doc['head_tree']}:{digest}")
+            doc["budget"]["effective_k"] = 0
+            doc["status"] = "not-applicable"
+        else:
+            doc.update(preparation_timeout="discovery", pool=None, selection=None,
+                       status="incomplete", disposition="deferred_with_reason: discovery expired")
+            doc["budget"]["effective_k"] = None
+            doc["execution"]["verified_tree"] = None
+            phases[0].update(duration_s=60, result="timeout", stage="discovery")
+    if case in {"absolute", "relative"}:
+        doc["command"][0] = "/bin/just" if case == "absolute" else "bin/just"
+        if case == "relative":
+            for phase in phases[1:]:
+                phase["launch"]["argv"][0] = "$COPY/bin/just"
+                phase["launch"]["resolution"].update(invocation="$COPY/bin/just", origin="copy")
+    elif case == "manual":
+        doc["outcomes"][0].update(result="equivalent_or_redundant", rationale="unobservable difference")
+    elif case == "registered":
+        registry = '[projects]\n"example" = "/code"\n\n[records]\n"example" = "/records"\n'
+        doc["execution"]["registration"] = {
+            "prefix": "example", "root": "/code", "records": "/records",
+            "registry_sha256": hashlib.sha256(registry.encode()).hexdigest(),
+        }
+    assert fg.check_stochastic_receipt(doc) == []
+
+
+@pytest.mark.parametrize("tamper", [
+    "env", "digest", "uv_settings", "chosen", "verified_tree", "runner", "order",
+    "remaining", "child_exit", "child_start", "missing_phase", "version", "missing_baseline",
+])
+def test_execution_receipt_rejects_inconsistent_observations(tamper):
+    doc = _execution_receipt()
+    execution = doc["execution"]
+    phases = execution["phases"]
+    launch = phases[1]["launch"]
+    changes = {
+        "env": lambda: launch["env"].update(SECRET="fake"),
+        "digest": lambda: launch.update(env_sha256="0" * 64),
+        "uv_settings": lambda: launch["env"].update(UV_CACHE_DIR="/warm"),
+        "chosen": lambda: doc["chosen"].reverse(),
+        "verified_tree": lambda: execution.update(verified_tree=None),
+        "runner": lambda: execution["runner"].update(source_sha256="no digest"),
+        "order": lambda: phases.reverse(),
+        "remaining": lambda: phases[1].update(remaining_s=60),
+        "child_exit": lambda: phases[3]["child"].update(exit_code=0),
+        "child_start": lambda: phases[1]["child"].update(start_s=3),
+        "missing_phase": lambda: phases.pop(),
+        "version": lambda: doc.update(schema=2),
+        "missing_baseline": lambda: phases.pop(1),
+    }
+    changes[tamper]()
+    assert fg.check_stochastic_receipt(doc)
+
+
+@pytest.mark.parametrize(("case", "diagnostic"), [
+    ("registry_digest", "registration digest"),
+    ("empty_failed_preparation", "empty selection requires completed preparation"),
+    ("verification_without_child", "child observation disagrees"),
+    ("canary_time", "canary observation disagrees"),
+    ("different_request", "launch argv disagrees"),
+    ("extra_argument", "launch argv disagrees"),
+    ("incorrect_baseline_blocker", "invalid baseline blocker"),
+    ("failed_preparation_still_launches", "failed preparation must block the baseline"),
+    ("outcome_location", "agree with their selected locations"),
+    ("preselected_discovery", "selection milestone"),
+    ("invented_blocked_exit", "blocked outcome disagrees"),
+    ("wrong_cwd", "launch cwd does not match"),
+    ("relative_path_entry", "launch PATH must contain"),
+    ("mutant_elapsed", "mutant observation disagrees"),
+    ("child_without_resolution", "child requires an observed executable"),
+    ("launch_from_preparation", "invalid preparation observation"),
+    ("observations_for_blocked_phase", "blocked phase carries observations"),
+    ("blocked_without_blocker", "blocked phase needs a blocker"),
+    ("entered_with_blocker", "entered phase cannot have a blocker"),
+    ("unknown_check_stage", "invalid check stop stage"),
+    ("passed_with_failure", "passed requires exit 0"),
+    ("killed_with_success", "killed requires nonzero exit"),
+    ("missing_remaining", "missing start or remaining allowance"),
+    ("fractional_millisecond", "finite millisecond observations"),
+    ("canary_after_baseline_failure", "a canary requires a passing baseline"),
+    ("wrong_canary_order", "canary phases must follow selected file order"),
+    ("incorrect_status", "status disagrees with execution outcomes"),
+    ("unnormalized_registration", "registration paths must be normalized"),
+    ("empty_additional_phases", "without selection must have only its preparation observation"),
+    ("resolved_failure", "resolution failure carries an executable"),
+    ("different_resolved_executable", "resolved executable disagrees"),
+    ("failed_stop_milestone", "preparation stop disagrees with its phase"),
+    ("successful_infrastructure_exit", "completed infrastructure failure requires nonzero child exit"),
+])
+def test_execution_receipt_rejects_impossible_phase_claims(case, diagnostic):
+    doc = _execution_receipt()
+    execution = doc["execution"]
+    prep, baseline, canary, first, last = execution["phases"]
+    if case == "registry_digest":
+        execution["registration"] = {
+            "prefix": "example", "root": "/worktrees/project", "records": None, "registry_sha256": "0" * 64,
+        }
+    elif case == "empty_failed_preparation":
+        digest = hashlib.sha256(b"[]").hexdigest()
+        doc.update(chosen=[], canaries=[], outcomes=[], status="not-applicable")
+        doc["pool"].update(ordered_candidates=[], pool_sha256=digest)
+        doc["selection"].update(effective_k=0, seed=f"{doc['task']}:{doc['head_tree']}:{digest}")
+        doc["budget"]["effective_k"] = 0
+        execution["phases"] = [prep]
+        prep.update(stage="materialization", result="timeout", duration_s=60)
+    elif case == "verification_without_child":
+        last.update(stage="verification", result="infra_error", child=None)
+        doc["outcomes"][1].update(result="infra_error", exit_code=127, elapsed_s=0)
+        doc.update(status="incomplete", disposition="deferred_with_reason: broken fixture")
+    elif case == "canary_time":
+        doc["canaries"][0]["elapsed_s"] += 0.1
+    elif case == "different_request":
+        doc["command"][1] = "unrelated"
+    elif case == "extra_argument":
+        baseline["launch"]["argv"].append("unrequested")
+    elif case == "incorrect_baseline_blocker":
+        baseline.update(stage="blocked", result="blocked", blocker="canary", start_s=None, remaining_s=None,
+                        duration_s=0, launch=None, child=None)
+    elif case == "failed_preparation_still_launches":
+        prep.update(stage="materialization", result="infra_error")
+    elif case == "outcome_location":
+        doc["outcomes"][0]["location"] = "unselected:4"
+    elif case == "preselected_discovery":
+        prep.update(result="timeout", stage="discovery", duration_s=60)
+    elif case == "invented_blocked_exit":
+        last.update(result="blocked", stage="blocked", blocker="deadline", launch=None,
+                    child=None, start_s=None, remaining_s=None, duration_s=0)
+        doc["outcomes"][1].update(result="timeout", exit_code=7456, elapsed_s=2000)
+        doc.update(status="incomplete", disposition="deferred_with_reason: deadline expired")
+    elif case == "wrong_cwd":
+        baseline["launch"]["cwd"] = "$COPY/other"
+    elif case == "relative_path_entry":
+        baseline["launch"]["env"]["PATH"] = "bin"
+    elif case == "mutant_elapsed":
+        doc["outcomes"][0]["elapsed_s"] += 0.1
+    elif case == "child_without_resolution":
+        first["launch"]["resolution"] = {"error": "missing command"}
+    elif case == "launch_from_preparation":
+        prep["launch"] = baseline["launch"]
+    elif case == "observations_for_blocked_phase":
+        baseline.update(stage="blocked", result="blocked", blocker="deadline")
+    elif case == "blocked_without_blocker":
+        baseline.update(stage="blocked", result="blocked")
+    elif case == "entered_with_blocker":
+        baseline["blocker"] = "deadline"
+    elif case == "unknown_check_stage":
+        last.update(stage="enumeration", result="infra_error")
+    elif case == "passed_with_failure":
+        baseline["child"]["exit_code"] = 1
+    elif case == "killed_with_success":
+        first["child"]["exit_code"] = doc["outcomes"][0]["exit_code"] = 0
+    elif case == "missing_remaining":
+        first["remaining_s"] = None
+    elif case == "fractional_millisecond":
+        first["duration_s"] = 0.5001
+    elif case == "canary_after_baseline_failure":
+        baseline.update(result="infra_error")
+        baseline["child"]["exit_code"] = 1
+    elif case == "wrong_canary_order":
+        canary["subject"] = doc["canaries"][0]["file"] = "other.py"
+    elif case == "incorrect_status":
+        doc.update(status="incomplete", disposition="deferred_with_reason: incorrect claim")
+    elif case == "unnormalized_registration":
+        execution["registration"] = {
+            "prefix": "example", "root": "/worktrees/../project", "records": None, "registry_sha256": "0" * 64,
+        }
+    elif case == "empty_additional_phases":
+        digest = hashlib.sha256(b"[]").hexdigest()
+        doc.update(chosen=[], canaries=[], outcomes=[], status="not-applicable")
+        doc["pool"].update(ordered_candidates=[], pool_sha256=digest)
+        doc["selection"].update(effective_k=0, seed=f"{doc['task']}:{doc['head_tree']}:{digest}")
+        doc["budget"]["effective_k"] = 0
+    elif case == "resolved_failure":
+        baseline.update(stage="resolution", result="infra_error", child=None)
+    elif case == "different_resolved_executable":
+        baseline["launch"]["resolution"]["origin"] = "copy"
+    elif case == "failed_stop_milestone":
+        execution["phases"] = [prep]
+        execution["verified_tree"] = None
+        doc.update(preparation_timeout="enumeration", pool=None, selection=None, chosen=[], canaries=[],
+                   outcomes=[], status="incomplete", disposition="deferred_with_reason: incomplete")
+        doc["budget"]["effective_k"] = None
+    elif case == "successful_infrastructure_exit":
+        baseline["result"] = "infra_error"
+    assert any(diagnostic in p for p in fg.check_stochastic_receipt(doc))
+
+
+@pytest.mark.parametrize("position", [0, 2])
+@pytest.mark.parametrize("case", ["valid_alias", "copy_root", "other_filename", "other_parent", "other_is_absolute"])
+def test_execution_receipt_binds_absolute_remap_across_phases(position, case):
+    doc = _execution_receipt()
+    doc["command"][position] = "/checkout-alias/bin/test_flow_gate.py"
+    launches = [p["launch"] for p in doc["execution"]["phases"] if p["launch"]]
+    for launch in launches:
+        launch["argv"][position] = "$COPY/tests/test_flow_gate.py"
+        if position == 0:
+            launch["resolution"].update(invocation=launch["argv"][0], origin="copy")
+    if case == "valid_alias":
+        assert fg.check_stochastic_receipt(doc) == []
+        return
+    if case == "copy_root":
+        doc["command"][position] = "/checkout-alias"
+        for launch in launches:
+            launch["argv"][position] = "$COPY"
+            if position == 0:
+                launch["resolution"]["invocation"] = "$COPY"
+        problems = fg.check_stochastic_receipt(doc)
+        if position == 0:
+            assert any("launch argv disagrees" in item for item in problems)
+        else:
+            assert problems == []
+        return
+
+    changed = launches[0]
+    changed["argv"][position] = {
+        "other_filename": "$COPY/another_file.py",
+        "other_parent": "$COPY/payload/test_flow_gate.py",
+        "other_is_absolute": doc["command"][position],
+    }[case]
+    if position == 0:
+        changed["resolution"].update(invocation=changed["argv"][0],
+                                     origin="external" if case == "other_is_absolute" else "copy")
+    diagnostic = "launch argv disagrees" if case == "other_filename" else "absolute argv mapping changed"
+    assert any(diagnostic in item for item in fg.check_stochastic_receipt(doc))
+
+
 def test_stochastic_receipt_validates_worked_example_and_empty_pool(tmp_path):
     assert fg.check_stochastic_receipt(EXAMPLE_RECEIPT) == []
     p = tmp_path / "receipt.json"
@@ -430,6 +719,24 @@ def test_skill_contains_embedded_templates(graph):
     instructions = instructions_at_nodes(graph)
     assert "### Builder Check Subagent Prompt" in instructions["scoped"]
     assert "### Plan Reviewer Subagent Prompt" in instructions["designed"]
+    for node, heading, kind in (("scoped", "### Builder Check Subagent Prompt", "spec"),
+                                ("designed", "### Plan Reviewer Subagent Prompt", "plan")):
+        lead, rest = instructions[node].split(heading, 1)[1].split("```text", 1)
+        prompt = rest.split("```", 1)[0]
+        assert f'"kind": "{kind}"' in prompt
+        assert "review-record.schema.json" in prompt
+        assert "bin/review record <TASK_ID> <JSON_PATH>" in prompt
+        assert "<REPORT_PATH>" not in prompt
+        for ref in re.findall(r"<(?:SPEC|PLAN)_(?:REPO|REPO_PATH|COMMIT|SHA256)>", prompt):
+            assert ref in lead, f"{node}: {ref} is not defined before the prompt"
+        assert "Git root" in lead
+        assert "the saved JSON's path" in prompt and "fenced block" not in prompt
+        assert f"--kind {kind}" in instructions[node] and "--fallback-for" in instructions[node]
+    impl = instructions["implementing"].split("### Fresh-Context Code Reviewer Prompt", 1)[1]
+    impl = impl.split("```text", 1)[1].split("```", 1)[0]
+    assert '"kind": "impl"' in impl and "bin/review record <TASK_ID> <JSON_PATH>" in impl
+    assert "<REPORT_PATH>" not in impl
+    assert "the saved JSON's path" in impl and "fenced block" not in impl
     assert "Closure Boundary Check" in instructions["designed"]
     assert "Residual Scope Accounting" in instructions["designed"]
     filing = instructions["designed"].split("file one scoped child", 1)[0]
@@ -566,8 +873,6 @@ def test_enumerate_guard_mutations_and_run_probe_kills_and_restores_files(tmp_pa
             "2",
             "--timeout-s",
             "15",
-            "--cwd",
-            ".worktrees/flows-209eba",
             "--no-git-diff",
             "--file",
             "mod.py",
@@ -976,6 +1281,640 @@ def test_run_probe_candidate_infra_exit_carries_output_tail(tmp_path):
     assert outcome["rationale"] == (
         "Check command failed with infrastructure exit 4; output tail: harness refused: guard fixture missing"
     )
+
+
+def test_run_probe_runs_the_check_from_its_cwd(tmp_path):
+    repo = tmp_path / "repo"
+    env = _init_isolated_git_repo(repo, tmp_path)
+    mod = repo / "m.py"
+    mod.write_text("def f(x):\n    return 0\n")
+    sub = repo / "checks"
+    sub.mkdir()
+    # Resolves only from checks/: a relative script path and a relative data file.
+    (sub / "check_m.py").write_text(
+        "import pathlib, m\nassert pathlib.Path('expected.txt').read_text() == '1'\nassert m.f(1) == 1\n"
+    )
+    (sub / "expected.txt").write_text("1")
+    subprocess.run(["git", "add", "."], cwd=repo, env=env, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=repo, env=env, check=True)
+    mod.write_text("def f(x):\n    if x > 0:\n        return 1\n    return 0\n")
+    subprocess.run(["git", "add", "m.py"], cwd=repo, env=env, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "guard"], cwd=repo, env=env, check=True)
+    base_sha = _git_out(["rev-parse", "HEAD~1"], repo, env)
+    head_sha = _git_out(["write-tree"], repo, env)
+
+    def probe(cwd_value, out):
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), "run-probe", "--task", "flows-a0646b", "--base", base_sha,
+             "--head-tree", head_sha, "--output", str(out), "--cwd", cwd_value, "--file", "m.py", "--",
+             sys.executable, "check_m.py"],
+            cwd=repo, env=env, text=True, capture_output=True,
+        )
+
+    out = tmp_path / "cwd-receipt.json"
+    r = probe("./checks/", out)
+    assert (r.returncode, r.stdout.strip()) == (0, "ok"), r.stderr + r.stdout
+    doc = json.loads(out.read_text())
+    assert fg.check_stochastic_receipt(doc, root=ROOT) == []
+    assert doc["status"] == "complete"
+    assert doc["environment"] == {"cwd": "checks"}
+    assert [o["result"] for o in doc["outcomes"]] == ["killed"]
+
+    (tmp_path / "outside").mkdir()
+    (sub / "escape").symlink_to(tmp_path / "outside")
+    (sub / "__pycache__").mkdir()
+    for bad, reason in (
+        ("", "empty"),
+        (".git", "omits"),
+        ("checks/__pycache__", "omits"),
+        (str(sub), "relative"),
+        ("../outside", "inside the repository root"),
+        ("checks/escape", "inside the repository root"),
+        ("missing", "not a directory"),
+        ("checks/expected.txt", "not a directory"),
+    ):
+        bad_out = tmp_path / "bad-cwd-receipt.json"
+        r_bad = probe(bad, bad_out)
+        assert r_bad.returncode == 2, (bad, r_bad.stderr)
+        assert f"--cwd {bad!r}" in r_bad.stderr and reason in r_bad.stderr, (bad, r_bad.stderr)
+        assert not bad_out.exists()
+
+
+def test_run_probe_reports_infra_error_when_the_check_imports_outside_the_copy(tmp_path):
+    """An explicitly selected external import does not load the mutated copy."""
+    repo = tmp_path / "repo"
+    env = _init_isolated_git_repo(repo, tmp_path)
+    pkg = repo / "src" / "pkg"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("")
+    mod = pkg / "mod.py"
+    mod.write_text("def f(x):\n    return 0\n")
+    (repo / ".gitignore").write_text(".venv/\n")
+    _git_out(["add", "-A"], repo, env)
+    _git_out(["commit", "-qm", "base"], repo, env)
+    base = _git_out(["rev-parse", "HEAD"], repo, env)
+    mod.write_text("def f(x):\n    if x > 0:\n        return 1\n    return 0\n")
+    _git_out(["add", "-A"], repo, env)
+    _git_out(["commit", "-qm", "guard"], repo, env)
+    tree = _git_out(["write-tree"], repo, env)
+    use_copy = "import pkg.mod as m; assert m.f(1) == 1"
+    use_external = f"import sys; sys.path.insert(0, {str(repo / 'src')!r}); {use_copy}"
+
+    def probe(out, check):
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), "run-probe", "--task", "flows-291b93", "--base", base,
+             "--head-tree", tree, "--output", str(out), "--file", "src/pkg/mod.py", "--",
+             sys.executable, "-c", check],
+            cwd=repo, env=env, text=True, capture_output=True,
+        )
+
+    out = tmp_path / "outside-receipt.json"
+    r = probe(out, use_external)
+    assert r.returncode == 1, r.stderr
+    doc = json.loads(out.read_text())
+    assert [o["result"] for o in doc["outcomes"]] == ["infra_error"]
+    assert doc["schema"] == 3
+    rationale = doc["outcomes"][0]["rationale"]
+    assert "src/pkg/mod.py" in rationale and "editable install" in rationale and "PYTHONPATH" in rationale
+    [canary] = doc["canaries"]
+    assert (canary["file"], canary["result"], canary["exit_code"]) == ("src/pkg/mod.py", "not_loaded", 0)
+    assert canary["elapsed_s"] >= 0
+    problems = fg.check_stochastic_receipt(doc, root=ROOT)
+    assert not any("survived" in p for p in problems), problems
+    assert mod.read_text().startswith("def f(x):\n    if x > 0:")
+    doc["disposition"] = "deferred_with_reason: the check imports the original source"
+    assert fg.check_stochastic_receipt(doc, root=ROOT) == []
+
+    # The report's workaround: the copy's src first on the import path loads the copy.
+    out_ok = tmp_path / "copy-receipt.json"
+    r_ok = probe(out_ok, use_copy)
+    assert (r_ok.returncode, r_ok.stdout.strip()) == (0, "ok"), r_ok.stderr
+    doc_ok = json.loads(out_ok.read_text())
+    assert [o["result"] for o in doc_ok["outcomes"]] == ["killed"]
+    assert [(c["file"], c["result"]) for c in doc_ok["canaries"]] == [("src/pkg/mod.py", "loaded")]
+    assert doc_ok["canaries"][0]["exit_code"] != 0
+    assert fg.check_stochastic_receipt(doc_ok, root=ROOT) == []
+
+
+@pytest.mark.parametrize("program", ["covered", "relative", "bare", "external", "ignored", "missing", "excluded"])
+def test_probe_records_launch_without_inheriting_ambient_environment(tmp_path, program):
+    repo = tmp_path / "actual" / "repo"
+    env = _init_isolated_git_repo(repo, tmp_path)
+    (repo / ".gitignore").write_text(".venv/\nignored/\n")
+    (repo / "mod.py").write_text("def f(x):\n    if x:\n        return 1\n    return 0\n")
+    (repo / "src").mkdir()
+    (repo / "src/data").touch()
+    alias = tmp_path / "alias"
+    alias.symlink_to(repo.parent, target_is_directory=True)
+    venv = repo / ".venv"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)],
+                   cwd=repo, env=env, check=True)
+    covered = repo / "bin"
+    covered.mkdir()
+    (covered / "probe-check").write_text(
+        f"#!{sys.executable}\nimport mod\nassert mod.f(True) == 1\n")
+    (covered / "probe-check").chmod(0o755)
+    ignored = repo / "ignored"
+    ignored.mkdir()
+    (ignored / "probe-check").write_text("#!/bin/sh\nexit 7\n")
+    (ignored / "probe-check").chmod(0o755)
+    (repo / "tasks").mkdir()
+    (repo / "tasks/probe-check").symlink_to(ignored / "probe-check")
+    _git_out(["add", "-A"], repo, env)
+    _git_out(["commit", "-qm", "fixture"], repo, env)
+    base = _git_out(["rev-parse", "HEAD"], repo, env)
+    _git_out(["rm", "-r", "--cached", "tasks"], repo, env)
+    tree = _git_out(["write-tree"], repo, env)
+    cache = tmp_path / "warm cache"
+    cache.mkdir()
+    env.update(AMBIENT_SENTINEL="fixture-only", UV_CACHE_DIR=str(cache), PYTHONPATH="/ambient/only",
+               PATH=os.pathsep.join([str(ignored), str(alias / "repo/bin"), env["PATH"]]))
+    expected = {
+        "covered": str(alias / "repo/bin/probe-check"), "relative": "bin/probe-check", "bare": "probe-check",
+        "external": str(alias / "repo/.venv/bin/python"), "ignored": ".venv/bin/python",
+        "missing": str(repo / "bin/missing"), "excluded": str(repo / "tasks/probe-check"),
+    }[program]
+    argv = [expected]
+    if program in {"external", "ignored"}:
+        check = (
+            "import os, sys, mod; "
+            f"assert os.path.realpath(sys.prefix) == {str(venv)!r}; "
+            "assert 'AMBIENT_SENTINEL' not in os.environ and '/ambient/only' not in sys.path; "
+            "assert os.environ['UV_OFFLINE'] == '1' and os.environ['UV_PYTHON_DOWNLOADS'] == 'never'; "
+            "assert mod.f(True) == 1"
+        )
+        argv.extend(["-c", check])
+    output = tmp_path / "launch.json"
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "run-probe", "--task", "flows-209eba",
+         "--base", base, "--head-tree", tree, "--output", str(output), "--no-git-diff", "--file", "mod.py",
+         "--disposition", "deferred_with_reason: unresolved fixture command",
+         *(["--uv-cache-dir", str(cache)] if program == "external" else []), "--", *argv],
+        cwd=repo, env=env, text=True, capture_output=True,
+    )
+    assert output.is_file(), (result.stdout, result.stderr)
+    doc = json.loads(output.read_text())
+    assert doc["schema"] == 3 and fg.check_stochastic_receipt(doc) == []
+    assert doc["command"] == argv
+    execution = doc["execution"]
+    assert execution["verified_tree"] == tree
+    assert execution["runner"]["source_sha256"] == hashlib.sha256(SCRIPT.read_bytes()).hexdigest()
+    phase = execution["phases"][1]
+    launch = phase["launch"]
+    assert launch["env"]["PATH"].split(":")[0] == "$COPY/bin"
+    assert launch["env"]["PYTHONPATH"] == "$COPY:$COPY/src"
+    assert all(key not in launch["env"] for key in ["AMBIENT_SENTINEL", "GIT_DIR"])
+    resolved = launch["resolution"]
+    if program in {"ignored", "missing", "excluded"}:
+        assert phase["child"] is None and phase["result"] == "infra_error"
+        assert "error" in resolved
+        return
+    assert result.returncode == 0 and doc["outcomes"][0]["result"] == "killed", doc["outcomes"][0]
+    assert phase["child"]["exit_code"] == 0
+    if program == "external":
+        assert resolved["invocation"] == expected
+        assert resolved["target"] == str(Path(expected).resolve())
+        assert resolved["origin"] == "external"
+        assert launch["env"]["UV_CACHE_DIR"] == str(cache)
+    else:
+        assert resolved["invocation"] == "$COPY/bin/probe-check"
+        assert resolved["target"] == resolved["invocation"]
+        assert resolved["origin"] == "copy"
+        assert "UV_CACHE_DIR" not in launch["env"]
+    assert resolved["sha256"] == hashlib.sha256(
+        Path(expected if program == "external" else covered / "probe-check").read_bytes()).hexdigest()
+
+
+def test_probe_timing_links_an_early_timeout_to_unstarted_mutants(tmp_path, monkeypatch):
+    repo, env, base, tree = _two_file_guard_repo(tmp_path)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    now = [80.0]
+    monkeypatch.setattr(fg, "time", type("Clock", (), {"monotonic": staticmethod(lambda: now[0])}))
+    calls = []
+
+    def controlled_run(command, cwd, child_env, deadline, *, on_started):
+        on_started(now[0])
+        calls.append(round(deadline - now[0], 3))
+        if len(calls) < 4:
+            now[0] += 0.1
+            return int(len(calls) != 1), "", "", 0.1, False
+        duration = round(deadline - now[0], 3)
+        now[0] = deadline
+        return -9, "", "", duration, True
+
+    monkeypatch.setattr(fg, "_run_bounded_command", controlled_run)
+    receipt = fg.run_probe(task="flows-209eba", base_commit=base, head_tree=tree, root=repo,
+                           files=["a.py", "b.py"], diff_scope=False, max_seconds=1,
+                           disposition="deferred_with_reason: fake check used the budget", command=["true"])
+    assert calls == [1, 0.9, 0.8, 0.7]
+    first, second = [p for p in receipt["execution"]["phases"] if p["kind"] == "mutant"]
+    assert (first["remaining_s"], first["child"]["duration_s"], first["child"]["exit_code"]) == (0.7, 0.7, -9)
+    assert (second["result"], second["blocker"], second["child"]) == ("blocked", "deadline", None)
+    assert fg.check_stochastic_receipt(receipt) == []
+
+
+def test_probe_invalid_explicit_cache_blocks_baseline(tmp_path, monkeypatch):
+    repo, env, base, tree = _two_file_guard_repo(tmp_path)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    receipt = fg.run_probe(task="flows-209eba", base_commit=base, head_tree=tree, root=repo,
+                           files=["a.py"], diff_scope=False, uv_cache_dir=tmp_path / "missing",
+                           disposition="deferred_with_reason: cache absent", command=["true"])
+    baseline = receipt["execution"]["phases"][1]
+    assert baseline["child"] is None and baseline["result"] == "infra_error"
+    assert "--uv-cache-dir" in receipt["outcomes"][0]["rationale"]
+    assert fg.check_stochastic_receipt(receipt) == []
+
+
+def test_probe_publishes_receipt_atomically_on_write_failure(tmp_path, monkeypatch):
+    repo, env, base, tree = _two_file_guard_repo(tmp_path)
+    monkeypatch.chdir(repo)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    output = tmp_path / "previous.json"
+    output.write_text("previous receipt")
+
+    def disk_full(*args):
+        raise OSError("replacement refused")
+
+    monkeypatch.setattr(fg.os, "replace", disk_full)
+    assert fg._run_probe_cli([
+        "--task", "flows-209eba", "--base", base, "--head-tree", tree, "--output", str(output),
+        "--file", "a.py", "--", sys.executable, "-c", "import a; assert a.f(1) == 1",
+    ]) == 1
+    assert output.read_text() == "previous receipt"
+    assert list(tmp_path.glob(".previous.json.*")) == []
+
+
+@pytest.mark.parametrize("mode", ["valid", "wrong_import", "caught", "missing_mapping", "missing_environment"])
+def test_probe_protected_recipe_runs_copied_check_in_hydrated_worktree(tmp_path, mode):
+    repo = tmp_path / "source"
+    env = _init_isolated_git_repo(repo, tmp_path)
+    env["AMBIENT_SENTINEL"] = "fixture-only"
+    records = tmp_path / "records"
+    (records / "tasks").mkdir(parents=True)
+    (records / "tasks/.config.toml").write_text(
+        'prefix = "fixture"\nstage = "pre-release"\n[checkout]\n'
+        f'path = {json.dumps(str(repo))}\nkind = "detached"\n')
+    registry = Path(env["XDG_CONFIG_HOME"]) / "tasks/projects.toml"
+    registry.parent.mkdir()
+    if mode != "missing_mapping":
+        registry.write_text(f'[projects]\nfixture = {json.dumps(str(repo))}\n'
+                            f'[records]\nfixture = {json.dumps(str(records))}\n')
+
+    (repo / ".gitignore").write_text(".venv/\n")
+    (repo / ".tt.toml").write_text('automatic_broad = false\nbroad_targets = ["test", "test-fast"]\n')
+    tt = repo / "tt"
+    shutil.copyfile(ROOT / "tools/tt", tt)
+    tt.chmod(0o755)
+    (repo / "justfile").write_text(
+        "set positional-arguments\n"
+        "one_cmd := 'test -x .venv/bin/python && PYTHONPATH=\"src:$PYTHONPATH\" .venv/bin/python'\n"
+        'test-one +args:\n'
+        "    ./tt test-one -- sh -c '{{one_cmd}} \"$@\"' test-one \"$@\"\n"
+    )
+    (repo / "src").mkdir()
+    (repo / "src/guard.py").write_text("def value(flag):\n    if flag:\n        return 1\n    return 0\n")
+    (repo / "checks").mkdir()
+    (repo / "checks/check.py").write_text(
+        "import os, pathlib, sys\n"
+        "assert pathlib.Path(sys.prefix) == pathlib.Path.cwd() / '.venv'\n"
+        "assert pathlib.Path(os.environ['HOME']).joinpath('.config/tasks/projects.toml').is_file()\n"
+        f"assert os.environ['HOME'] != {env['HOME']!r}\n"
+        "assert not pathlib.Path(sys.argv[1], '.venv').exists()\n"
+        "assert 'AMBIENT_SENTINEL' not in os.environ\n"
+        "assert os.environ['UV_OFFLINE'] == '1' and os.environ['UV_PYTHON_DOWNLOADS'] == 'never'\n"
+        "assert pathlib.Path(os.environ['UV_CACHE_DIR']).is_dir()\n"
+        "try:\n    import guard\n"
+        "except RuntimeError:\n"
+        "    if sys.argv[2] == 'caught':\n        sys.exit(0)\n"
+        "    raise\n"
+        "if sys.argv[2] != 'wrong_import':\n"
+        "    assert pathlib.Path(guard.__file__).is_relative_to(pathlib.Path(sys.argv[1]))\n"
+        "assert guard.value(True) == 1\n"
+    )
+    _git_out(["add", "-A"], repo, env)
+    _git_out(["commit", "-qm", "fixture"], repo, env)
+    worktree = tmp_path / "task worktree"
+    _git_out(["worktree", "add", "-q", "--detach", str(worktree)], repo, env)
+    assert Path(_git_out(["rev-parse", "--show-toplevel"], worktree, env)) == worktree
+    assert Path(_git_out(["rev-parse", "--absolute-git-dir"], worktree, env)).is_relative_to(repo)
+    if mode != "missing_environment":
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(worktree / ".venv")],
+                       cwd=worktree, env=env, check=True)
+    cache = tmp_path / "offline cache"
+    cache.mkdir()
+    wrapper = tmp_path / "protected.sh"
+    command_override = (
+        'export PROBE_COPY_SRC="$copy/src"\n'
+        'one_cmd=$(just --evaluate one_cmd)\n'
+        "one_cmd=$(printf '%s\\n' \"$one_cmd\" | sed 's/PYTHONPATH=\"src:/PYTHONPATH=\"$PROBE_COPY_SRC:/')\n"
+        'set -- --set one_cmd "$one_cmd"\n'
+    ) if mode != "wrong_import" else 'set --\n'
+    wrapper.write_text(
+        'set -eu\n'
+        'copy=$(cd .. && pwd)\n'
+        f'cd {shlex.quote(str(worktree))}\n'
+        'where=$(tasks where --json)\n'
+        "project=$(printf '%s\\n' \"$where\" | python3 -c 'import json,sys; "
+        "p=json.load(sys.stdin)[\"project\"] or {}; print(p.get(\"prefix\") if p.get(\"registered\") else \"\")')\n"
+        'test "$project" = fixture || { echo "missing worktree registration for fixture" >&2; exit 4; }\n'
+        'test -x .venv/bin/python || { echo "missing hydrated fixture environment" >&2; exit 4; }\n'
+        'export PYTHONPATH="$copy/src:$copy"\n'
+        + command_override
+        + f'exec just "$@" test-one "$copy/checks/check.py" "$copy" {mode}\n'
+    )
+    output = tmp_path / "receipt.json"
+    command = [
+        sys.executable, str(SCRIPT), "run-probe", "--task", "flows-209eba",
+        "--base", _git_out(["rev-parse", "HEAD"], worktree, env),
+        "--head-tree", _git_out(["write-tree"], worktree, env), "--no-git-diff",
+        "--file", "src/guard.py", "--cwd", "checks", "--output", str(output),
+        "--uv-cache-dir", str(cache), "--disposition", "deferred_with_reason: fixture failure",
+        "--", "sh", str(wrapper),
+    ]
+    result = subprocess.run(command, cwd=worktree, env=env, text=True, capture_output=True)
+    assert output.is_file(), (result.stdout, result.stderr)
+    receipt = json.loads(output.read_text())
+    assert fg.check_stochastic_receipt(receipt) == []
+    baseline = receipt["execution"]["phases"][1]
+    outcome, = receipt["outcomes"]
+    if mode in {"missing_mapping", "missing_environment"}:
+        assert baseline["result"] == "infra_error"
+        assert ("missing worktree registration" if mode == "missing_mapping" else
+                "missing hydrated fixture environment") in outcome["rationale"]
+        return
+    assert receipt["execution"]["registration"]["root"] == str(repo)
+    assert receipt["execution"]["registration"]["records"] == str(records)
+    assert baseline["launch"]["env"]["UV_CACHE_DIR"] == str(cache)
+    assert baseline["result"] == "passed", outcome
+    if mode == "valid":
+        assert (receipt["canaries"][0]["result"], outcome["result"]) == ("loaded", "killed")
+    else:
+        assert (receipt["canaries"][0]["result"], outcome["result"]) == ("not_loaded", "infra_error")
+
+
+@pytest.mark.parametrize("program", ["./check", "./alias"])
+def test_probe_can_exec_its_planted_executable_and_hash_the_bytes(tmp_path, program):
+    repo = tmp_path / "repo"
+    env = _init_isolated_git_repo(repo, tmp_path)
+    original = f"#!{sys.executable}\nflag = True\nif flag:\n    raise SystemExit(0)\nraise AssertionError('guard')\n"
+    (repo / "check").write_text(original)
+    (repo / "check").chmod(0o755)
+    (repo / "alias").symlink_to("check")
+    _git_out(["add", "-A"], repo, env)
+    _git_out(["commit", "-qm", "fixture"], repo, env)
+    output = tmp_path / "receipt.json"
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "run-probe", "--task", "flows-209eba",
+         "--base", _git_out(["rev-parse", "HEAD"], repo, env),
+         "--head-tree", _git_out(["write-tree"], repo, env), "--file", "check",
+         "--output", str(output), "--no-git-diff", "--", program],
+        cwd=repo, env=env, text=True, capture_output=True,
+    )
+    assert result.returncode == 0, (result.stdout, json.loads(output.read_text())["outcomes"])
+    doc = json.loads(output.read_text())
+    assert [r["result"] for r in doc["outcomes"]] == ["killed"]
+    phases = doc["execution"]["phases"]
+    resolutions = [p["launch"]["resolution"] for p in phases[1:]]
+    assert [r["invocation"] for r in resolutions] == ["$COPY/" + program[2:]] * 3
+    assert [r["target"] for r in resolutions] == ["$COPY/check"] * 3
+    assert len({r["sha256"] for r in resolutions}) == 3
+    assert resolutions[-1]["sha256"] == hashlib.sha256(original.replace("if flag:", "if False:").encode()).hexdigest()
+
+
+def test_probe_retains_child_exit_with_non_utf8_output_and_distinguishes_literal_argv(tmp_path, monkeypatch):
+    repo, env, base, tree = _two_file_guard_repo(tmp_path)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    source = "import sys; sys.stdout.buffer.write(bytes([255])); import a; assert a.f(1) == 1"
+    command = [sys.executable, "-c", source, "$COPY/a.py", str(repo / "a.py")]
+    doc = fg.run_probe(task="flows-209eba", base_commit=base, head_tree=tree, root=repo,
+                       files=["a.py"], diff_scope=False, command=command)
+    assert doc["command"] == command
+    _, baseline, canary, mutant = doc["execution"]["phases"]
+    assert baseline["result"] == "passed"
+    assert baseline["child"]["exit_code"] == 0 and mutant["child"]["exit_code"] == 1
+    assert mutant["result"] == "killed" and canary["result"] == "loaded"
+    assert baseline["launch"]["argv"][-2:] == ["$LITERAL:$COPY/a.py", "$COPY/a.py"]
+    assert fg.check_stochastic_receipt(doc) == []
+
+
+@pytest.mark.parametrize("operation", ["restore", "cleanup"])
+def test_probe_bounds_restoration_and_phase_cleanup(tmp_path, monkeypatch, operation):
+    repo, env, base, tree = _two_file_guard_repo(tmp_path)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    if operation == "restore":
+        replace = fg._replace_bytes
+
+        def slow_restore(handle, data):
+            if b"if x > 0:" in data and b"flow-probe canary" not in data:
+                time.sleep(2.5)
+            replace(handle, data)
+
+        monkeypatch.setattr(fg, "_replace_bytes", slow_restore)
+    else:
+        remove = shutil.rmtree
+
+        def slow_cleanup(path, *args, **kwargs):
+            if Path(path).name.startswith("phase-"):
+                time.sleep(2.5)
+            return remove(path, *args, **kwargs)
+
+        monkeypatch.setattr(shutil, "rmtree", slow_cleanup)
+    started = time.monotonic()
+    receipt = fg.run_probe(task="flows-209eba", base_commit=base, head_tree=tree, root=repo,
+                           files=["a.py"], diff_scope=False, max_seconds=1,
+                           disposition="deferred_with_reason: controlled slow filesystem",
+                           command=[sys.executable, "-c", "import a; assert a.f(1) == 1"])
+    assert time.monotonic() - started < 2
+    timed_out = next(p for p in receipt["execution"]["phases"] if p["result"] == "timeout")
+    assert timed_out["stage"] == "verification" and timed_out["child"] is not None
+    assert fg.check_stochastic_receipt(receipt) == []
+
+
+def test_probe_discards_read_only_cache_without_following_symlink(tmp_path):
+    repo, env, base, tree = _two_file_guard_repo(tmp_path)
+    external = tmp_path / "external"
+    external.mkdir()
+    (external / "keep").write_text("outside the copy")
+    external.chmod(0o555)
+    code = (
+        "from pathlib import Path; import sys; "
+        "cache = Path('cache'); cache.mkdir(); "
+        "(cache / 'data').write_text('phase data'); "
+        "(cache / 'external').symlink_to(sys.argv[1], target_is_directory=True); "
+        "cache.chmod(0o555); import a; assert a.f(1) == 1"
+    )
+    output = tmp_path / "receipt.json"
+    try:
+        with tempfile.TemporaryDirectory(dir=tmp_path) as scratch:
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), "run-probe", "--task", "flows-209eba", "--base", base,
+                 "--head-tree", tree, "--no-git-diff", "--file", "a.py", "--output", str(output),
+                 "--", sys.executable, "-c", code, str(external)],
+                cwd=repo, env=dict(env, TMPDIR=scratch), capture_output=True, text=True,
+            )
+            assert result.returncode == 0 and output.is_file(), (result.stdout, result.stderr)
+            receipt = json.loads(output.read_text())
+            assert fg.check_stochastic_receipt(receipt) == []
+            assert [o["result"] for o in receipt["outcomes"]] == ["killed"]
+            assert list(Path(scratch).iterdir()) == []
+        assert (external.stat().st_mode & 0o777) == 0o555
+        assert (external / "keep").read_text() == "outside the copy"
+    finally:
+        external.chmod(0o755)
+
+
+def test_probe_retains_phase_receipt_when_disposal_still_fails(tmp_path, monkeypatch, capsys):
+    repo, env, base, tree = _two_file_guard_repo(tmp_path)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    remove = shutil.rmtree
+
+    def blocked(path, *args, **kwargs):
+        if Path(path).name.startswith(("phase-", "flow-probe-")):
+            raise OSError("fixture disposal failure")
+        return remove(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", blocked)
+    with tempfile.TemporaryDirectory(dir=tmp_path) as scratch:
+        monkeypatch.setattr(tempfile, "tempdir", scratch)
+        receipt = fg.run_probe(task="flows-209eba", base_commit=base, head_tree=tree, root=repo,
+                               files=["a.py"], diff_scope=False, command=["true"],
+                               disposition="deferred_with_reason: scratch removal failed")
+        _, baseline, _ = receipt["execution"]["phases"]
+        assert (baseline["stage"], baseline["result"], baseline["child"]["exit_code"]) == (
+            "verification", "infra_error", 0)
+        assert "fixture disposal failure" in receipt["outcomes"][0]["rationale"]
+        assert "scratch cleanup failed" in capsys.readouterr().err
+        assert fg.check_stochastic_receipt(receipt) == []
+
+
+def _two_file_guard_repo(tmp_path):
+    repo = tmp_path / "repo"
+    env = _init_isolated_git_repo(repo, tmp_path)
+    for name in ("a.py", "b.py"):
+        (repo / name).write_text("def f(x):\n    return 0\n")
+    _git_out(["add", "-A"], repo, env)
+    _git_out(["commit", "-qm", "base"], repo, env)
+    base = _git_out(["rev-parse", "HEAD"], repo, env)
+    for name in ("a.py", "b.py"):
+        (repo / name).write_text("def f(x):\n    if x > 0:\n        return 1\n    return 0\n")
+    _git_out(["add", "-A"], repo, env)
+    _git_out(["commit", "-qm", "guards"], repo, env)
+    return repo, env, base, _git_out(["write-tree"], repo, env)
+
+
+def test_run_probe_canary_separates_a_file_the_check_does_not_cover(tmp_path):
+    repo, env, base, tree = _two_file_guard_repo(tmp_path)
+    out = tmp_path / "receipt.json"
+    r = subprocess.run(
+        [sys.executable, str(SCRIPT), "run-probe", "--task", "flows-291b93", "--base", base,
+         "--head-tree", tree, "--output", str(out), "--k", "2", "--",
+         sys.executable, "-c", "import a; assert a.f(1) == 1"],
+        cwd=repo, env=env, text=True, capture_output=True,
+    )
+    assert r.returncode == 1, r.stderr
+    doc = json.loads(out.read_text())
+    results = {o["location"]: o["result"] for o in doc["outcomes"]}
+    assert results == {"a.py:2": "killed", "b.py:2": "infra_error"}
+    # One canary per distinct file, in the order the chosen candidates name them.
+    files = list(dict.fromkeys(cid.split(":", 1)[0] for cid in doc["chosen"]))
+    assert [c["file"] for c in doc["canaries"]] == files
+    assert {c["file"]: c["result"] for c in doc["canaries"]} == {"a.py": "loaded", "b.py": "not_loaded"}
+    rationale = next(o["rationale"] for o in doc["outcomes"] if o["location"] == "b.py:2")
+    assert "does not cover b.py" in rationale and "catches the load failure and exits 0" in rationale
+    assert (repo / "a.py").read_text() == (repo / "b.py").read_text()
+
+
+def test_run_probe_canary_timeout_times_out_its_candidates(tmp_path):
+    repo, env, base, tree = _two_file_guard_repo(tmp_path)
+    out = tmp_path / "receipt.json"
+    # The check survives a failed import by hanging: the canary exhausts the budget.
+    check = "import time\ntry:\n    import a\nexcept RuntimeError:\n    time.sleep(30)\nassert a.f(1) == 1\n"
+    r = subprocess.run(
+        [sys.executable, str(SCRIPT), "run-probe", "--task", "flows-291b93", "--base", base,
+         "--head-tree", tree, "--output", str(out), "--k", "2", "--timeout-s", "2", "--file", "a.py",
+         "--", sys.executable, "-c", check],
+        cwd=repo, env=env, text=True, capture_output=True, timeout=10,
+    )
+    assert r.returncode == 1, r.stderr
+    doc = json.loads(out.read_text())
+    assert [(c["file"], c["result"], c["exit_code"]) for c in doc["canaries"]] == [("a.py", "timeout", 124)]
+    [outcome] = doc["outcomes"]
+    assert (outcome["result"], outcome["rationale"]) == ("timeout", "Canary for a.py timed out before its candidates ran")
+    assert doc["status"] == "incomplete"
+
+
+def test_canary_loads_before_any_statement_and_keeps_the_shebang(tmp_path):
+    script = tmp_path / "tool"
+    original = (b"#!/usr/bin/env python3\n# -*- coding: utf-8 -*-\n\"\"\"Doc.\"\"\"\nimport sys\n"
+                b"def main():\n    return 0\nif __name__ == '__main__':\n    sys.exit(main())")
+    script.write_bytes(original)
+    blob = hashlib.sha1(f"blob {len(original)}\0".encode() + original).hexdigest()
+    with fg._canary_probe_file(tmp_path, "tool", blob):
+        planted = script.read_bytes()
+        assert planted.startswith(b"#!/usr/bin/env python3\n# -*- coding: utf-8 -*-\n" + fg.PROBE_CANARY)
+        # Run as a script, a trailing main guard would exit before an appended canary.
+        ran = subprocess.run([sys.executable, str(script)], capture_output=True, text=True)
+        assert ran.returncode == 1 and "flow-probe canary" in ran.stderr
+    assert script.read_bytes() == original
+    comments_only = tmp_path / "empty.py"
+    comments_only.write_bytes(b"# nothing")
+    blob = hashlib.sha1(b"blob 9\0# nothing").hexdigest()
+    with fg._canary_probe_file(tmp_path, "empty.py", blob):
+        assert comments_only.read_bytes() == b"# nothing\n" + fg.PROBE_CANARY
+    assert comments_only.read_bytes() == b"# nothing"
+
+
+def test_canary_and_mutation_refuse_a_copy_that_differs_from_the_covered_blob(tmp_path):
+    target = tmp_path / "m.py"
+    target.write_bytes(b"if x:\n    pass\n")
+    stale = hashlib.sha1(b"blob 3\0old").hexdigest()
+    candidate = {"file": "m.py", "blob": stale, "lineno": 1, "mutated_line": "if False:\n"}
+    for rewrite in (fg._canary_probe_file(tmp_path, "m.py", stale), fg._mutated_probe_file(tmp_path, candidate)):
+        with pytest.raises(ValueError, match="probe target differs from covered blob: m.py"):
+            with rewrite:
+                pass
+    assert target.read_bytes() == b"if x:\n    pass\n"
+
+
+def test_check_receipt_requires_a_loaded_canary_and_accepts_schema_1(tmp_path, monkeypatch):
+    repo, env, base, tree = _two_file_guard_repo(tmp_path)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    receipt = fg.run_probe(task="flows-291b93", base_commit=base, head_tree=tree, files=["a.py"],
+                           command=[sys.executable, "-c", "import a; assert a.f(1) == 1"],
+                           root=repo, max_seconds=30, diff_scope=False)
+    assert fg.check_stochastic_receipt(receipt) == []
+    assert [c["result"] for c in receipt["canaries"]] == ["loaded"]
+
+    # Historical schema contracts are independent of the new execution observations.
+    receipt = {k: v for k, v in receipt.items() if k != "execution"}
+    receipt["schema"] = 2
+
+    def problems(**changes):
+        return fg.check_stochastic_receipt({**receipt, **changes})
+
+    canary = receipt["canaries"][0]
+    assert problems(canaries=[{**canary, "result": "not_loaded", "exit_code": 0}]) == [
+        "outcome 'a.py:2:x > 0': killed requires a loaded canary for 'a.py'"]
+    assert problems(canaries=[]) == ["outcome 'a.py:2:x > 0': killed requires a loaded canary for 'a.py'"]
+    assert "canary for 'a.py' recorded twice" in problems(canaries=[canary, canary])
+    assert problems(canaries=[{**canary, "exit_code": 0}]) == ["canary for 'a.py': loaded requires a nonzero exit"]
+    with_unloaded = [canary, {"file": "b.py", "result": "not_loaded", "exit_code": 1, "elapsed_s": 0.1}]
+    assert "canary for 'b.py': not_loaded requires exit 0" in fg._canary_problems(
+        with_unloaded, receipt["outcomes"] + [{**receipt["outcomes"][0], "location": "b.py:2",
+                                               "result": "infra_error"}])
+    assert problems(canaries=[canary, {**canary, "file": "b.py"}]) == [
+        "canary for 'b.py' names no chosen candidate's file"]
+    without = {k: v for k, v in receipt.items() if k != "canaries"}
+    assert fg.check_stochastic_receipt({**without, "schema": 1}) == []
+    assert fg.check_stochastic_receipt(without)[0].startswith("schema: 'canaries' is a required property")
+    assert problems(schema=1)[0].startswith("schema: ")
 
 
 def test_output_tail_is_bounded_by_lines_and_utf8_bytes():
@@ -1416,6 +2355,153 @@ def test_run_probe_selects_from_the_covered_tree_not_only_the_committed_range(tm
     assert r.returncode == 1 and not out.exists(), "receipt must refuse a different covered tree"
 
 
+@pytest.mark.parametrize("damage", ["none", "covered", "replace_plant"])
+def test_probe_phases_start_clean_and_verify_the_final_mutant(tmp_path, damage):
+    repo = tmp_path / "repo"
+    env = _init_isolated_git_repo(repo, tmp_path)
+    (repo / "mod.py").write_text("def f(x):\n    if x:\n        return 1\n    return 0\n")
+    (repo / ".gitignore").write_text("stray\nignored\n")
+    (repo / "input.txt").write_text("original")
+    (repo / "ignored").touch()
+    _git_out(["add", "-A"], repo, env)
+    _git_out(["commit", "-qm", "fixture"], repo, env)
+    base = _git_out(["rev-parse", "HEAD"], repo, env)
+    tree = _git_out(["write-tree"], repo, env)
+    output = tmp_path / "receipt.json"
+    check = tmp_path / "check.py"
+    check.write_text(
+        "from pathlib import Path\n"
+        "assert not Path('stray').exists(), 'state leaked from another phase'\n"
+        "assert not Path('ignored').exists(), 'ignored source was copied'\n"
+        "Path('stray').touch()\n"
+        "import mod\n"
+        "if mod.f(True) == 0:\n"
+        + {"none": "", "covered": "    Path('input.txt').write_text('changed')\n",
+           "replace_plant": "    p = Path('mod.py'); data = p.read_bytes(); p.unlink(); p.write_bytes(data)\n"}[damage]
+        + "    raise AssertionError('mutant failed')\n"
+    )
+    command = [sys.executable, str(SCRIPT), "run-probe", "--task", "flows-209eba",
+               "--base", base, "--head-tree", tree, "--no-git-diff", "--file", "mod.py",
+               "--output", str(output), "--disposition", "deferred_with_reason: test corruption",
+               "--", sys.executable, str(check)]
+    result = subprocess.run(command, cwd=repo, env=env, text=True, capture_output=True)
+    assert output.exists(), result.stderr
+    outcome, = json.loads(output.read_text())["outcomes"]
+    assert outcome["result"] == ("killed" if damage == "none" else "infra_error"), outcome
+    assert outcome["exit_code"] == 1
+    if damage != "none":
+        assert "integrity" in outcome["rationale"]
+
+
+def test_probe_materializes_literal_blob_and_ignores_replacement_refs(tmp_path):
+    repo = tmp_path / "repo"
+    env = _init_isolated_git_repo(repo, tmp_path)
+    (repo / "mod.py").write_text("def f(x):\n    if x:\n        return 1\n    return 0\n")
+    data = repo / "data.txt"
+    data.write_text("$Format:%H$\n")
+    (repo / ".gitattributes").write_text("data.txt text eol=lf export-subst\n")
+    (repo / "alias").symlink_to("data.txt")
+    prog = repo / "tool"
+    prog.write_text("#!/bin/sh\nexit 0\n")
+    prog.chmod(0o755)
+    _git_out(["add", "-A"], repo, env)
+    _git_out(["commit", "-qm", "fixture"], repo, env)
+    base = _git_out(["rev-parse", "HEAD"], repo, env)
+    tree = _git_out(["write-tree"], repo, env)
+    substitute = tmp_path / "substitute"
+    substitute.write_text("replacement")
+    replacement = _git_out(["hash-object", "-w", str(substitute)], repo, env)
+    _git_out(["replace", f"{base}:data.txt", replacement], repo, env)
+    data.write_bytes(b"$Format:%H$\r\n")
+    # Neither the checkout representation nor the replacement is the pinned blob.
+    check = (
+        "from pathlib import Path; import os; "
+        "assert Path('alias').is_symlink() and Path('alias').read_bytes() == b'$Format:%H$\\n'; "
+        "assert os.access('tool', os.X_OK); import mod; assert mod.f(True) == 1"
+    )
+    output = tmp_path / "receipt.json"
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "run-probe", "--task", "flows-209eba",
+         "--base", base, "--head-tree", tree, "--no-git-diff", "--file", "mod.py",
+         "--output", str(output), "--", sys.executable, "-c", check],
+        cwd=repo, env=env, text=True, capture_output=True,
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert [o["result"] for o in json.loads(output.read_text())["outcomes"]] == ["killed"]
+
+
+def test_probe_records_an_operational_failure_before_tree_verification(tmp_path, monkeypatch):
+    repo, env, base, tree = _two_file_guard_repo(tmp_path)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+
+    def unavailable(_repo):
+        raise fg.state_command.WhereError("tasks where failed: fixture registry unavailable")
+
+    monkeypatch.setattr(fg.state_command, "project_at", unavailable)
+    receipt = fg.run_probe(task="flows-209eba", base_commit=base, head_tree=tree, root=repo,
+                           files=["a.py"], diff_scope=False, command=["true"],
+                           disposition="deferred_with_reason: fixture registry unavailable")
+    assert receipt["head_tree"] == tree and receipt["execution"]["verified_tree"] is None
+    assert receipt["chosen"] == [] and receipt["pool"] is None
+    assert receipt["execution"]["phases"][0]["result"] == "infra_error"
+    assert receipt["preparation_error"]["stage"] == "fingerprint"
+    assert "fixture registry unavailable" in receipt["preparation_error"]["detail"]
+    assert fg.check_stochastic_receipt(receipt) == []
+
+
+def test_probe_missing_promisor_blob_does_not_fetch_or_launch(tmp_path, monkeypatch):
+    origin = tmp_path / "origin"
+    repo = tmp_path / "repo"
+    env = _init_isolated_git_repo(origin, tmp_path)
+    missing_marker = tmp_path / "contact"
+    upload_pack = tmp_path / "upload-pack"
+    upload_pack.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(missing_marker))}\nexit 1\n")
+    upload_pack.chmod(0o755)
+    (origin / "data").write_text("local pin input")
+    _git_out(["add", "-A"], origin, env)
+    _git_out(["commit", "-qm", "pin"], origin, env)
+    _init_isolated_git_repo(repo, tmp_path)
+    (repo / "mod.py").write_text("if x: pass\n")
+    _git_out(["-c", "protocol.file.allow=always", "submodule", "add", "-q", str(origin), "sub"], repo, env)
+    _git_out(["add", "-A"], repo, env)
+    _git_out(["commit", "-qm", "fixture"], repo, env)
+    base = _git_out(["rev-parse", "HEAD"], repo, env)
+    tree = _git_out(["write-tree"], repo, env)
+    sub = repo / "sub"
+    oid = _git_out(["rev-parse", "HEAD:data"], sub, env)
+    storage = Path(_git_out(["rev-parse", "--absolute-git-dir"], sub, env)) / "objects"
+    # Remove a loose object from the fixture clone, not from the origin.
+    (storage / oid[:2] / oid[2:]).unlink()
+    _git_out(["config", "remote.origin.url", origin.as_uri()], sub, env)
+    _git_out(["config", "remote.origin.promisor", "true"], sub, env)
+    _git_out(["config", "remote.origin.uploadpack", str(upload_pack)], sub, env)
+    missing = subprocess.run(["git", "--no-lazy-fetch", "cat-file", "-e", oid], cwd=sub, env=env)
+    assert missing.returncode != 0
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    objects = ["--no-lazy-fetch", "cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]
+    before = tmp_path / "after-fingerprint"
+    original = fg.probe_source.materialize
+
+    def observe(*args):
+        before.write_text(_git_out(objects, sub, env))
+        return original(*args)
+
+    monkeypatch.setattr(fg.probe_source, "materialize", observe)
+    launched = tmp_path / "launched"
+    receipt = fg.run_probe(task="flows-209eba", base_commit=base, head_tree=tree, root=repo,
+                           files=["mod.py"], diff_scope=False,
+                           disposition="deferred_with_reason: local submodule object unavailable",
+                           command=[sys.executable, "-c", f"from pathlib import Path; Path({str(launched)!r}).touch()"])
+    assert receipt["execution"]["verified_tree"] == tree
+    assert receipt["execution"]["phases"][0]["stage"] == "materialization"
+    assert "git cat-file failed" in receipt["outcomes"][0]["rationale"]
+    assert fg.check_stochastic_receipt(receipt) == []
+    assert not missing_marker.exists() and not launched.exists()
+    assert before.read_text() == _git_out(objects, sub, env)
+
+
 @pytest.mark.parametrize("layout", ["ordinary", "linked", "submodule"])
 def test_run_probe_refuses_when_baseline_changes_other_covered_input(tmp_path, layout):
     repo = tmp_path / "repo"
@@ -1455,13 +2541,17 @@ def test_run_probe_refuses_when_baseline_changes_other_covered_input(tmp_path, l
     probe_env = dict(env, GIT_INDEX_FILE=str(tmp_path / "unused-index"),
                      GIT_DIR=str(tmp_path / "unused-git"), GIT_OBJECT_DIRECTORY=str(tmp_path / "unused-objects"))
     result = subprocess.run(command, cwd=repo, env=probe_env, text=True, capture_output=True)
-    assert result.returncode == 1 and "copy does not match" in result.stderr
-    assert not out.exists()
+    assert result.returncode == 1 and out.is_file(), (result.stdout, result.stderr)
+    receipt = json.loads(out.read_text())
+    assert receipt["status"] == "incomplete"
+    assert receipt["outcomes"][0]["result"] == "infra_error"
+    assert receipt["outcomes"][0]["exit_code"] == 0
+    assert "integrity" in receipt["outcomes"][0]["rationale"]
     assert (repo / input_path).read_text() == "baseline"
     assert _git_out(objects, source, env) == before
 
 
-def test_run_probe_times_out_copy_verification_once_for_remaining_candidates(tmp_path):
+def test_run_probe_times_out_copy_verification_once_for_remaining_candidates(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     env = _init_isolated_git_repo(repo, tmp_path)
     (repo / "mod.py").write_text("if a: pass\nif b: pass\nif c: pass\n")
@@ -1469,35 +2559,25 @@ def test_run_probe_times_out_copy_verification_once_for_remaining_candidates(tmp
     _git_out(["commit", "-qm", "fixture"], repo, env)
     base = _git_out(["rev-parse", "HEAD"], repo, env)
     tree = _git_out(["write-tree"], repo, env)
-    # A slow Git read in verification after the baseline. Its child would record
-    # completion if it survived past the remaining budget.
-    git = shutil.which("git", path=env["PATH"])
-    assert git
-    wrappers = tmp_path / "commands"
-    wrappers.mkdir()
-    wrapper = wrappers / "git"
-    baseline = tmp_path / "baseline"
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
     starts = tmp_path / "verification-starts"
     finished = tmp_path / "verification-finished"
-    wrapper.write_text(
-        "#!/bin/sh\n"
-        f"if test -e {shlex.quote(str(baseline))}; then\n"
-        f"  echo start >> {shlex.quote(str(starts))}\n"
-        f"  (sleep 2; touch {shlex.quote(str(finished))}) &\n"
-        "  wait\n"
-        "fi\n"
-        f'exec {shlex.quote(git)} "$@"\n'
-    )
-    wrapper.chmod(0o755)
-    out = tmp_path / "timeout.json"
-    command = [sys.executable, str(SCRIPT), "run-probe", "--task", "flows-209eba",
-               "--base", base, "--head-tree", tree, "--file", "mod.py", "--no-git-diff",
-               "--timeout-s", "1", "--output", str(out), "--",
-               sys.executable, "-c", f"from pathlib import Path; Path({str(baseline)!r}).touch()"]
-    result = subprocess.run(command, cwd=repo, env={**env, "PATH": str(wrappers) + os.pathsep + env["PATH"]},
-                            text=True, capture_output=True, timeout=5)
-    assert result.returncode == 1 and out.is_file(), result.stderr
-    assert [o["result"] for o in json.loads(out.read_text())["outcomes"]] == ["timeout"] * 3
+
+    def slow_verification(*_args):
+        with starts.open("a") as log:
+            log.write("start\n")
+        subprocess.run([sys.executable, "-c",
+                        "import pathlib,sys,time; time.sleep(2); pathlib.Path(sys.argv[1]).touch()",
+                        str(finished)], env=env, check=True)
+
+    monkeypatch.setattr(fg.probe_source, "verify_copy", slow_verification)
+    receipt = fg.run_probe(task="flows-209eba", base_commit=base, head_tree=tree, root=repo,
+                           files=["mod.py"], diff_scope=False, max_seconds=1,
+                           command=[sys.executable, "-c", "pass"])
+    assert [o["result"] for o in receipt["outcomes"]] == ["timeout"] * 3
+    baseline = receipt["execution"]["phases"][1]
+    assert (baseline["stage"], baseline["result"], baseline["child"]["exit_code"]) == ("verification", "timeout", 0)
     assert starts.read_text().splitlines() == ["start"]
     time.sleep(1.5)
     assert not finished.exists()
@@ -1520,7 +2600,7 @@ def test_preparation_shares_probe_deadline(phase, tmp_path, monkeypatch):
     elif phase == "fingerprint":
         owner, name = fg.state_command, "fingerprint"
     else:
-        owner, name = shutil, "copytree"
+        owner, name = fg.probe_source, "materialize"
     original = getattr(owner, name)
     completed = tmp_path / "late-child"
 

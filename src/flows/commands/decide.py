@@ -3,12 +3,13 @@
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
+import sys
 import tempfile
 
 from flows import task_records
 from flows.commands.refusal import Refusal
 from flows.review import decisions, identity, rounds
-from flows.review.artifacts import BindingError, bind_revision, blob_at
+from flows.review.artifacts import BindingError, bind_revision, blob_at, refuse_input_in_tree
 from flows.review.citations import check_citations
 from flows.review.contracts import ContractError, encode, parse_decisions, validate_stored_decisions
 
@@ -17,6 +18,7 @@ __all__ = ["decide"]
 ATTEMPTS = 3
 ROUTES = {
     "file": "pin the revision by commit, or decide on the revision as it is now",
+    "pinned": "correct the pinned commit and path so they name the decided bytes, or decide on the revision as it is now",
     "tree": "record the decisions from a checkout whose flow-state fingerprint matches that tree",
 }
 
@@ -55,7 +57,8 @@ def _bind_events(task_id, kind, events, checkout):
         try:
             target = bind_revision(task_id, "impl" if form == "tree" else kind, revision, checkout)
         except BindingError as error:
-            raise Refusal(f"{error}. This decisions set was never recorded: {ROUTES[form]}") from error
+            route = "pinned" if "commit" in revision else form
+            raise Refusal(f"{error}. This decisions set was never recorded: {ROUTES[route]}") from error
         if form == "file":
             target = {**revision, "path": target["path"], "repository": target["repository"], "blob": target["blob"]}
         bound.append({**event, "revision": target})
@@ -73,9 +76,20 @@ def _check_bound(kind, events, show, checkout):
         raise Refusal(f"{error}; decisions not recorded") from error
 
 
-def _print(status, decision_set_name, address, number, data):
+def _print(status, decision_set_name, address, number, data, warnings=()):
     print(f"{status} {address} set {number}")
     print(f"files:{decision_set_name} sha256:{sha256(data).hexdigest()}")
+    for line in warnings:
+        print(line, file=sys.stderr)
+
+
+def _retry_warnings(show, kind, round_no, events):
+    try:
+        stored = rounds.stored_reviews(show, kind)
+    except ContractError:
+        return ()
+    review = next((r for r in stored if r.round == round_no), None)
+    return decisions.recorder_read_warnings(events, review.document) if review else ()
 
 
 def decide(task_id: str, kind: str, round_no: int, file: Path, checkout: Path) -> int:
@@ -87,6 +101,11 @@ def decide(task_id: str, kind: str, round_no: int, file: Path, checkout: Path) -
         document = parse_decisions(raw, (task_id, kind, round_no))
     except ContractError as error:
         raise Refusal(f"{file}: {error}; decisions not recorded") from error
+    if any("tree" in event.get("revision", {}) for event in document["events"]):
+        try:
+            refuse_input_in_tree(file, checkout)
+        except BindingError as error:
+            raise Refusal(f"{error}; decisions not recorded") from error
     input_sha256 = sha256(raw).hexdigest()
     address = f"{task_id} {kind} {round_no}"
     recorder = identity.observe_identity()
@@ -96,7 +115,8 @@ def decide(task_id: str, kind: str, round_no: int, file: Path, checkout: Path) -
         retry = next((s for s in sets if (s.kind, s.round) == (kind, round_no)
                       and s.document["input_sha256"] == input_sha256), None)
         if retry is not None:
-            _print("already recorded", retry.name, address, retry.number, retry.raw)
+            warnings = _retry_warnings(show, kind, round_no, retry.document["events"])
+            _print("already recorded", retry.name, address, retry.number, retry.raw, warnings)
             return 0
         review = _review(show, kind, round_no, document)
         try:
@@ -127,7 +147,8 @@ def decide(task_id: str, kind: str, round_no: int, file: Path, checkout: Path) -
                 continue
             raise Refusal(f"publishing {address} set {number} failed ({error}); rerun the same command: "
                           "it finds the set if tasks recorded it, or records it afresh") from error
-        _print("recorded", name, address, number, data)
+        _print("recorded", name, address, number, data,
+               decisions.recorder_read_warnings(events, review.document))
         return 0
     raise Refusal(f"set {number} of {address} was taken by another writer {ATTEMPTS} times; "
                   "decisions not recorded; rerun the same command")

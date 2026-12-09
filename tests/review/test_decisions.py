@@ -8,7 +8,7 @@ import pytest
 from flows.review.contracts import validate_stored_decisions
 from flows.review.decisions import decisions_note
 from review_fixtures import (
-    GRANT, HUMAN, SPEC, attached, decide, decisions, delegated, file_ref, findings, notes,
+    GRANT, HUMAN, ROUTES_PINNED, SPEC, attached, decide, decisions, delegated, file_ref, findings, notes,
     pointer_of, proc_lock_waiters, record, session, tree_of, wait_until, write_input,
 )
 
@@ -75,6 +75,17 @@ def test_changed_input_publishes_a_later_set_and_a_rerun_finds_its_own(scratch, 
     assert fresh.returncode == 1 and "never recorded" in fresh.stderr
 
 
+def test_a_commit_pinned_revision_that_misses_gets_pin_guidance(scratch, project):
+    digest = record(scratch, project)
+    commit = scratch.git(project["records"], "rev-parse", "HEAD")
+    events = [{"type": "disposition", "finding": "N1", "outcome": "addressed", "why": "Done.",
+               "revision": file_ref("docs/specs/design.md", SPEC, repo="records", commit=commit)}]
+    refused = decide(scratch, project, "spec", 1, decisions(project, "spec", 1, digest, events))
+    assert refused.returncode == 1 and "never recorded" in refused.stderr
+    assert ROUTES_PINNED in refused.stderr and "by commit, or decide" not in refused.stderr
+    assert "begin with fixture/" in refused.stderr
+
+
 @pytest.mark.parametrize("change, message", [
     (lambda d: {**d, "review": {**d["review"], "record_sha256": "0" * 64}}, "record_sha256"),
     (lambda d: {**d, "events": [{**d["events"][0], "finding": "Z9"}]}, "Z9"),
@@ -103,6 +114,18 @@ def test_tree_revisions_must_be_the_working_fingerprint(scratch, project):
     stale = {**document, "events": [{**document["events"][0], "why": "Fixed again."}]}
     refused = decide(scratch, project, "impl", 1, stale, "stale.json")
     assert refused.returncode == 1 and "fingerprint" in refused.stderr
+
+
+def test_a_tree_decisions_input_inside_the_covered_tree_is_refused(scratch, project):
+    digest = record(scratch, project, "impl")
+    checkout = project["checkout"]
+    inside = checkout / "decisions.json"
+    inside.write_text(json.dumps(decisions(project, "impl", 1, digest, [
+        {"type": "disposition", "finding": "N1", "outcome": "addressed", "why": "Fixed.",
+         "revision": {"tree": tree_of(scratch, checkout)}}])))
+    refused = scratch.review(checkout, "decide", project["task"], "impl", 1, inside)
+    assert refused.returncode == 1
+    assert "inside the covered tree; write it outside the repository or on an ignored path" in refused.stderr
 
 
 def test_a_renamed_records_spec_binds_at_its_commit_in_both_commands(scratch, project):
@@ -282,3 +305,89 @@ def test_the_note_counts_delegated_events_apart():
     assert decisions_note(document, 1, "codex") == (
         "review decisions: spec round 3 set 1 — disposition 1, decision 1, delegated decision 2, "
         "delegated adoption 1; by: codex")
+
+
+SECOND_USER_FINDING = {
+    "id": "N4", "severity": "important", "kind": "decision", "title": "Which output stream?",
+    "body": "Stdout or stderr.",
+    "decision": {"decider": "user", "question": "Where to write?",
+                 "options": [{"id": "opt1", "text": "stderr"}, {"id": "opt2", "text": "stdout"}],
+                 "recommendation": {"option": "opt1", "reason": "Keep stdout machine-readable."}},
+}
+
+
+def test_recorder_read_user_decision_publishes_and_warns_on_stderr(scratch, project):
+    digest = record(scratch, project, "impl", findings=[*findings(), SECOND_USER_FINDING])
+    events = [
+        {"type": "decision", "finding": "N2", "choice": "B",
+         "human": {**HUMAN, "words": "B: Before the base freeze"}},
+        {"type": "decision", "finding": "N4", "choice": "opt1",
+         "human": {**HUMAN, "words": "Line one\nLine two"}},
+    ]
+    document = decisions(project, "impl", 1, digest, events)
+    result = decide(scratch, project, "impl", 1, document)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[0] == f"recorded {project['task']} impl 1 set 1"
+    lines = result.stderr.splitlines()
+    assert len(lines) == 2, result.stderr
+    assert ("N2" in lines[0] and "choice B" in lines[0] and '"B: Before the base freeze"' in lines[0]
+            and "flow's verified gate will refuse it" in lines[0]
+            and "record the user's words as the choice" in lines[0] and "option id" in lines[0])
+    assert ("N4" in lines[1] and "choice opt1" in lines[1] and '"Line one Line two"' in lines[1]
+            and "flow's verified gate will refuse it" in lines[1])
+    retry = decide(scratch, project, "impl", 1, document)
+    assert retry.returncode == 0
+    assert retry.stdout.splitlines()[0] == f"already recorded {project['task']} impl 1 set 1"
+    assert retry.stderr.splitlines() == lines
+
+
+@pytest.mark.parametrize("choice, words", [
+    ("B", "B"),
+    ("B", " B "),
+    ("Please use B.", " Please use B. "),
+])
+def test_words_source_user_decision_emits_no_warning(scratch, project, choice, words):
+    digest = record(scratch, project, "impl")
+    events = [{"type": "decision", "finding": "N2", "choice": choice, "human": {**HUMAN, "words": words}}]
+    result = decide(scratch, project, "impl", 1, decisions(project, "impl", 1, digest, events))
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+
+
+def test_delegated_and_author_decided_decisions_emit_no_warning(scratch, project):
+    digest = record(scratch, project, "impl", findings=[*findings(), AUTHOR_FINDING])
+    events = [
+        by_delegate("N2", "B", words="Please use B."),
+        {"type": "decision", "finding": "N3", "choice": "--fast",
+         "human": {**HUMAN, "words": "Use --fast please."}},
+        {"type": "disposition", "finding": "M1", "outcome": "addressed", "why": "Fixed typo."},
+    ]
+    result = decide(scratch, project, "impl", 1, decisions(project, "impl", 1, digest, events))
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+
+
+def test_spec_round_recorder_read_decision_emits_no_verified_gate_warning(scratch, project):
+    digest = record(scratch, project, "spec")
+    events = [{"type": "decision", "finding": "N2", "choice": "B",
+               "human": {**HUMAN, "words": "B: Before the base freeze"}}]
+    result = decide(scratch, project, "spec", 1, decisions(project, "spec", 1, digest, events))
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+
+
+def test_retry_degrades_cleanly_when_another_review_attachment_is_unreadable(scratch, project):
+    digest = record(scratch, project, "impl")
+    events = [{"type": "decision", "finding": "N2", "choice": "B",
+               "human": {**HUMAN, "words": "B: Before the base freeze"}}]
+    document = decisions(project, "impl", 1, digest, events)
+    first = decide(scratch, project, "impl", 1, document)
+    assert first.returncode == 0, first.stderr
+    broken = scratch.root / "broken" / "review-impl-2.json"
+    broken.parent.mkdir(exist_ok=True)
+    broken.write_text("{not valid json")
+    scratch.tasks(project["checkout"], "attach", project["task"], str(broken))
+    retry = decide(scratch, project, "impl", 1, document)
+    assert retry.returncode == 0, retry.stderr
+    assert retry.stdout.splitlines()[0] == f"already recorded {project['task']} impl 1 set 1"
+    assert "Traceback" not in retry.stderr

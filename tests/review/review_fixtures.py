@@ -117,6 +117,7 @@ def pointer_of(stdout):
 SPEC = b"# Design\n\nThe reviewed draft.\n"
 PLAN = b"# Plan\n\n### Task 1: Build\n"
 ROUTES_FILE = "pin the reviewed revision by commit, or review the current revision"
+ROUTES_PINNED = "correct the pinned commit and path so they name the"
 ROUTES_TREE = "rerun from a checkout whose flow-state fingerprint matches the reviewed tree"
 
 

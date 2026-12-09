@@ -10,7 +10,8 @@ import tempfile
 
 from flows import covered_tree, flow_state
 
-__all__ = ["BindingError", "StaleTree", "bind_live_file", "bind_relayed", "bind_revision", "blob_at"]
+__all__ = ["BindingError", "StaleTree", "bind_live_file", "bind_relayed", "bind_revision", "blob_at",
+           "refuse_input_in_tree"]
 
 
 class BindingError(ValueError):
@@ -121,13 +122,24 @@ def _canonical(path):
     return parent.resolve().joinpath(*reversed(rest))
 
 
+def _root_base(path, directory, root):
+    """How a relative `path` is read when the project directory is below the Git root (a
+    detached project in a shared records repository): empty when no hint applies."""
+    directory = directory.resolve()
+    if path.is_absolute() or directory == root or not directory.is_relative_to(root):
+        return ""
+    return (f"; a relative path starts at the Git root {root}, "
+            f"where this project's files begin with {directory.relative_to(root).as_posix()}/")
+
+
 def _historical_file(directory, path, commit, checkout):
     project = _project(directory, checkout)
     root = _git_root(directory)
     repository = _repository(root, project)
     normalized = _canonical(path) if path.is_absolute() else Path(os.path.abspath(root / path))
     if not normalized.is_relative_to(directory.resolve()):
-        raise BindingError(f"{path} is outside {repository} project directory {directory}")
+        raise BindingError(f"{path} is outside {repository} project directory {directory}"
+                           f"{_root_base(path, directory, root)}")
     relative = normalized.relative_to(root).as_posix()
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise BindingError(f"{repository} at {root}: expected a full commit ID for {relative}")
@@ -175,6 +187,22 @@ def bind_relayed(task_id: str, commit: str, checkout: Path) -> dict:
         raise BindingError(f"cannot fingerprint reviewed commit {commit} in {checkout}: {error}") from error
 
 
+def refuse_input_in_tree(file: Path, checkout: Path) -> None:
+    """A review or decisions document that names a covered tree lives outside it: outside the
+    checkout's repository or on a path Git ignores, since saving it there moves the fingerprint."""
+    root = _git_root(checkout)
+    entry = Path(os.path.abspath(file))
+    # The directory entry (a symlink included) and the file it names: either one in the tree moves it.
+    for path in dict.fromkeys((entry.parent.resolve() / entry.name, file.resolve())):
+        if not path.is_relative_to(root):
+            continue
+        ignored = subprocess.run(["git", "check-ignore", "-q", "--", str(path)], cwd=root, capture_output=True)
+        if ignored.returncode == 1:
+            raise BindingError(f"{file} is inside the covered tree; write it outside the repository or on an ignored path")
+        if ignored.returncode:
+            raise BindingError(f"git check-ignore {path} in {root}: {ignored.stderr.decode(errors='replace').strip()}")
+
+
 def bind_revision(task_id: str, kind: str, ref: dict, checkout: Path) -> dict:
     """Resolve a validated review reference, without changing the submitted ref."""
     if kind == "impl":
@@ -197,7 +225,10 @@ def bind_revision(task_id: str, kind: str, ref: dict, checkout: Path) -> dict:
         bound["commit"] = ref["commit"]
     else:
         if not path.is_absolute():
-            path = _git_root(directory) / path
+            root = _git_root(directory)
+            if not (root / path).exists() and (hint := _root_base(path, directory, root)):
+                raise BindingError(f"cannot read artifact {path}: no such file at {root / path}{hint}")
+            path = root / path
         bound, data = _live_file(path, checkout)
     digest = sha256(data).hexdigest()
     if digest != ref["sha256"]:

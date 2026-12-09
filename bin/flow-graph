@@ -14,7 +14,7 @@ flow-graph record-retro [--flow DIR] --entry PATH|- (--helped|--hurt) --assessor
                                                    observation, --hurt an incident; prints the id.
                                                    --run-* name the revision the judged run used,
                                                    from evidence about that run
-flow-graph run-probe --task ID --base SHA --head-tree SHA --output PATH [--k N] [--timeout-s S] [--cwd DIR] [--disposition TEXT] [--no-git-diff] [--file REL ...] -- CMD [ARG ...]
+flow-graph run-probe --task ID --base SHA --head-tree SHA --output PATH [--k N] [--timeout-s S] [--cwd DIR] [--disposition TEXT] [--uv-cache-dir DIR] [--no-git-diff] [--file REL ...] -- CMD [ARG ...]
 
 
 The default flow directory is skills/flow.
@@ -32,6 +32,7 @@ import importlib.util
 import json
 import multiprocessing
 import os
+import platform
 import re
 import shutil
 import signal
@@ -48,6 +49,9 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT / "src"))
 
+from flows.probe import launch as probe_launch, source as probe_source  # noqa: E402
+from flows.probe.execution import check_execution  # noqa: E402
+from flows import covered_tree  # noqa: E402
 from flows.commands import state as state_command  # noqa: E402
 from flows.flow_format import check as flow_check, directory as flow_directory  # noqa: E402
 from flows.flow_format import step_records  # noqa: E402
@@ -310,6 +314,31 @@ def rank_candidates_sha256(seed: str, ordered_candidates: list[str], requested_k
     return [c for _, c in ranked[:effective_k]]
 
 
+PROBE_VERDICTS = ("killed", "passed", "survived_behavior_change", "equivalent_or_redundant", "invalid_mutant")
+
+
+def _canary_problems(canaries: list[dict], outcomes: list[dict]) -> list[str]:
+    """A mutant verdict stands only on a file the check was seen to load."""
+    out: list[str] = []
+    by_file: dict[str, dict] = {}
+    outcome_files = {o["location"].rsplit(":", 1)[0] for o in outcomes}
+    for c in canaries:
+        if c["file"] in by_file:
+            out.append(f"canary for {c['file']!r} recorded twice")
+        elif c["file"] not in outcome_files:
+            out.append(f"canary for {c['file']!r} names no chosen candidate's file")
+        if c["result"] == "loaded" and c["exit_code"] == 0:
+            out.append(f"canary for {c['file']!r}: loaded requires a nonzero exit")
+        elif c["result"] == "not_loaded" and c["exit_code"] != 0:
+            out.append(f"canary for {c['file']!r}: not_loaded requires exit 0")
+        by_file[c["file"]] = c
+    for o in outcomes:
+        rel = o["location"].rsplit(":", 1)[0]
+        if o["result"] in PROBE_VERDICTS and by_file.get(rel, {}).get("result") != "loaded":
+            out.append(f"outcome {o['id']!r}: {o['result']} requires a loaded canary for {rel!r}")
+    return out
+
+
 def check_stochastic_receipt(doc: dict, root: Path = ROOT) -> list[str]:
     """Validate a stochastic-receipt document against schema, digest, ranking, and gate-blocking rules."""
     out: list[str] = []
@@ -326,7 +355,10 @@ def check_stochastic_receipt(doc: dict, root: Path = ROOT) -> list[str]:
         if not (isinstance(disp, str) and re.match(r"^(retried_narrower|deferred_with_reason):\s*\S+", disp)):
             out.append("incomplete receipt requires disposition matching '^(retried_narrower|deferred_with_reason): .+'")
 
-    if "preparation_timeout" in doc:
+    if doc["schema"] == 3:
+        out.extend(check_execution(doc))
+
+    if "preparation_timeout" in doc or "preparation_error" in doc:
         return out
 
     pool = doc["pool"]
@@ -363,6 +395,9 @@ def check_stochastic_receipt(doc: dict, root: Path = ROOT) -> list[str]:
     if outcome_ids != doc["chosen"]:
         out.append(f"outcomes ids {outcome_ids} != chosen {doc['chosen']}")
 
+    if doc["schema"] >= 2:
+        out.extend(_canary_problems(doc["canaries"], doc["outcomes"]))
+
     has_incomplete = False
     for o in doc["outcomes"]:
         res = o["result"]
@@ -395,7 +430,8 @@ def parse_unified_diff_added_lines(diff_text: str) -> set[int]:
 
 
 def _probe_git(root: Path, *args: str, env: dict | None = None, deadline: float | None = None) -> bytes:
-    command = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", *args]
+    command = ["git", "--no-replace-objects", "--no-lazy-fetch",
+               "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", *args]
     if deadline is None:
         result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=False)
         rc, stdout, stderr = result.returncode, result.stdout, result.stderr
@@ -513,6 +549,9 @@ def _extract_failing_check(output: str, fallback: str) -> str:
 PROBE_OUTPUT_TAIL_LINES = 12
 PROBE_OUTPUT_TAIL_BYTES = 1200
 
+# Directory names the disposable probe copy leaves out of the checkout.
+PROBE_COPY_OMITS = (".git", ".worktrees", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache")
+
 
 def _output_tail(stdout: str, stderr: str) -> str:
     """Last non-blank lines of stdout then stderr, joined on one line, capped in lines and UTF-8 bytes."""
@@ -557,7 +596,7 @@ def _run_bounded_command(
     cwd: Path,
     env: dict[str, str] | None,
     deadline: float,
-    *, binary: bool = False,
+    *, binary: bool = False, on_started=None,
 ) -> tuple[int | None, str | bytes, str | bytes, float, bool]:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
@@ -567,110 +606,97 @@ def _run_bounded_command(
         command,
         cwd=cwd,
         env=env,
-        text=not binary,
+        text=False,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         start_new_session=True,
     )
     timed_out = False
     try:
-        stdout, stderr = proc.communicate(timeout=remaining)
+        if on_started is not None:
+            on_started(t0)
+        stdout, stderr = proc.communicate(timeout=max(0, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
         timed_out = True
         _kill_and_reap_pg(proc)
-        stdout, stderr = "", ""
+        stdout, stderr = b"", b""
     finally:
         _kill_and_reap_pg(proc)
     elapsed = round(max(0.0, time.monotonic() - t0), 3)
+    if not binary:
+        stdout, stderr = (stream.decode("utf-8", errors="replace") for stream in (stdout, stderr))
     return proc.returncode, stdout, stderr, elapsed, timed_out
 
 
-def _remap_command_for_sandbox(command: list[str], root_resolved: Path, sandbox_dir: Path) -> list[str]:
-    remapped: list[str] = []
-    for arg in command:
-        p = Path(arg)
-        if p.is_absolute():
-            try:
-                rel = p.resolve().relative_to(root_resolved)
-                remapped.append(str(sandbox_dir / rel))
-                continue
-            except ValueError:
-                pass
-        remapped.append(arg)
-    return remapped
+def _mutated_probe_file(sandbox: Path, candidate: dict):
+    def mutate(original: bytes) -> bytes:
+        lines = original.decode("utf-8").splitlines(keepends=True)
+        lines[candidate["lineno"] - 1] = candidate["mutated_line"]
+        return "".join(lines).encode("utf-8")
+    return _rewritten_probe_file(sandbox, candidate["file"], candidate["blob"], mutate)
 
 
-def _verify_probe_copy(repo: Path, copy: Path, tree: str, exclude: tuple[str, ...], deadline: float) -> None:
-    """Compare the copy, writing only to a temporary Git repository."""
-    def git(cwd, *args, env=None):
-        return _probe_git(cwd, *args, env=env, deadline=deadline)
+PROBE_CANARY = b'raise RuntimeError("flow-probe canary")\n'
 
-    omitted = [f":(exclude,literal){path}" for path in exclude]
-    for rel, mode, oid in _tree_entries(repo, tree, deadline):
-        if mode == "160000":
-            sub = repo / rel
-            if not (sub / ".git").exists() or git(sub, "rev-parse", "HEAD").strip().decode() != oid:
-                raise ValueError(f"probe cannot verify submodule {rel} at {oid}")
-            child_tree = git(sub, "rev-parse", f"{oid}^{{tree}}").decode().strip()
-            _verify_probe_copy(sub, copy / rel, child_tree, (), deadline)
-            omitted.append(f":(exclude,literal){rel}")
 
-    with tempfile.TemporaryDirectory() as scratch:
-        private = Path(scratch)
-        common = Path(os.fsdecode(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")).rstrip("\n"))
-        source_git = Path(os.fsdecode(git(repo, "rev-parse", "--absolute-git-dir")).rstrip("\n"))
-        git(private, "init", "-q", "--bare", "--template=", ".")
-        # A relative alternate needs no path-list quoting. Linked worktrees
-        # share the common object store, while each submodule has its own.
-        (private / "source-objects").symlink_to(common / "objects")
-        (private / "objects/info/alternates").write_text("../source-objects\n")
-        (private / "info").mkdir(exist_ok=True)
-        for name in ("exclude", "attributes"):
-            source = common / "info" / name
-            if source.is_file():
-                shutil.copyfile(source, private / "info" / name)
-        for config in (common / "config", source_git / "config.worktree"):
-            if config.is_file():
-                git(private, "config", "--file", str(private / "config"), "--add", "include.path", str(config))
-        env = dict(os.environ, GIT_DIR=scratch, GIT_WORK_TREE=str(copy))
-
-        git(copy, "read-tree", tree, env=env)
-        git(copy, "add", "-A", "--", ".", *omitted, env=env)
-        if exclude:
-            git(copy, "rm", "-r", "-q", "-f", "--cached", "--ignore-unmatch", "--", *exclude, env=env)
-        if git(copy, "write-tree", env=env).decode().strip() != tree:
-            raise ValueError("probe copy does not match the covered tree")
+def _canary_probe_file(sandbox: Path, rel: str, blob: str):
+    """Make the copy of rel raise as its first statement, so any load of it fails the check."""
+    def plant(original: bytes) -> bytes:
+        lines = original.splitlines(keepends=True)
+        # After the shebang, encoding cookie and leading comments, before any statement:
+        # a script that exits from a trailing main guard still loads the canary.
+        at = next((i for i, line in enumerate(lines) if not line.startswith(b"#")), len(lines))
+        if at and not lines[at - 1].endswith((b"\n", b"\r")):
+            lines[at - 1] += b"\n"
+        return b"".join(lines[:at]) + PROBE_CANARY + b"".join(lines[at:])
+    return _rewritten_probe_file(sandbox, rel, blob, plant)
 
 
 @contextmanager
-def _mutated_probe_file(sandbox: Path, candidate: dict):
-    """Pin the regular file before mutation and restore through the same descriptor."""
-    rel = candidate["file"]
+def _rewritten_probe_file(sandbox: Path, rel: str, blob: str, rewrite):
+    """Pin the planted inode while keeping every writer closed during exec."""
     parts = Path(rel).parts
     if not parts or Path(rel).is_absolute() or ".." in parts:
         raise ValueError(f"invalid probe target {rel!r}")
     with ExitStack() as stack:
-        flags = os.O_DIRECTORY | os.O_NOFOLLOW
-        parent = os.open(sandbox, flags)
+        directory_flags = os.O_DIRECTORY | os.O_NOFOLLOW
+        parent = os.open(sandbox, directory_flags)
         stack.callback(os.close, parent)
         for part in parts[:-1]:
-            parent = os.open(part, flags, dir_fd=parent)
+            parent = os.open(part, directory_flags, dir_fd=parent)
             stack.callback(os.close, parent)
-        fd = os.open(parts[-1], os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-        handle = stack.enter_context(os.fdopen(fd, "r+b"))
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            raise ValueError(f"probe requires a private regular file: {rel}")
-        original = handle.read()
-        if hashlib.sha1(f"blob {len(original)}\0".encode() + original).hexdigest() != candidate["blob"]:
-            raise ValueError(f"probe target differs from covered blob: {rel}")
-        lines = original.decode("utf-8").splitlines(keepends=True)
-        lines[candidate["lineno"] - 1] = candidate["mutated_line"]
-        try:
-            _replace_bytes(handle, "".join(lines).encode("utf-8"))
-            yield
-        finally:
-            _replace_bytes(handle, original)
+        flags = os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = os.open(parts[-1], os.O_RDWR | flags, dir_fd=parent)
+        with os.fdopen(fd, "r+b") as writer:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError(f"probe requires a private regular file: {rel}")
+            original = writer.read()
+            if hashlib.sha1(f"blob {len(original)}\0".encode() + original).hexdigest() != blob:
+                raise ValueError(f"probe target differs from covered blob: {rel}")
+            rewritten = rewrite(original)
+            _replace_bytes(writer, rewritten)
+            pinned = os.open(parts[-1], os.O_RDONLY | flags, dir_fd=parent)
+        with os.fdopen(pinned, "rb") as reader:
+            try:
+                yield
+            finally:
+                try:
+                    current = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
+                    same_inode = os.path.samestat(info, current) and current.st_nlink == 1
+                except FileNotFoundError:
+                    same_inode = False
+                if not same_inode:
+                    raise probe_source.IntegrityError(f"planted path changed: {rel}")
+                valid = current.st_mode == info.st_mode and reader.read(len(rewritten) + 1) == rewritten
+                fd = os.open(parts[-1], os.O_RDWR | flags, dir_fd=parent)
+                with os.fdopen(fd, "r+b") as writer:
+                    opened = os.fstat(fd)
+                    if not os.path.samestat(info, opened) or opened.st_nlink != 1:
+                        raise probe_source.IntegrityError(f"planted path changed: {rel}")
+                    _replace_bytes(writer, original)
+                if not valid:
+                    raise probe_source.IntegrityError(f"planted bytes or mode changed: {rel}")
 
 
 def _replace_bytes(handle, data: bytes) -> None:
@@ -682,76 +708,309 @@ def _replace_bytes(handle, data: bytes) -> None:
 
 def _prepare_probe(scratch, deadline, root, files, base_commit, head_tree, diff_scope, task, requested_k):
     """Publish a complete selection before copying. The controller owns all temporary files."""
-    os.setsid()
     tempfile.tempdir = str(scratch)
-    os.environ["TMPDIR"] = str(scratch)
+    os.environ.update(TMPDIR=str(scratch), GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1")
+    cands = enumerate_guard_mutations(files, root, base_commit, head_tree, diff_scope=diff_scope)
+    (scratch / "fingerprint").touch()
     try:
-        cands = enumerate_guard_mutations(files, root, base_commit, head_tree, diff_scope=diff_scope)
-        (scratch / "fingerprint").touch()
-        if state_command.fingerprint(root) != head_tree:
-            raise ValueError("--head-tree differs from the current covered tree")
-        (scratch / "selection").touch()
-        cand_by_id = {c["id"]: c for c in cands}
-        ordered_candidates = [c["id"] for c in cands]
-        pool_sha256 = hashlib.sha256(
-            json.dumps(ordered_candidates, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-        ).hexdigest()
-        effective_k = min(requested_k, len(ordered_candidates))
-        seed = f"{task}:{head_tree}:{pool_sha256}"
-        chosen = rank_candidates_sha256(seed, ordered_candidates, requested_k) if effective_k > 0 else []
-        selection = {
-            "pool": ordered_candidates, "digest": pool_sha256, "seed": seed,
-            "candidates": [cand_by_id[cid] for cid in chosen],
-        }
-        pending = scratch / "selected.tmp"
-        pending.write_text(json.dumps(selection))
-        if time.monotonic() >= deadline:
-            return
-        pending.rename(scratch / "selected.json")
-        if chosen:
-            (scratch / "excluded.json").write_text(json.dumps(state_command.excluded(root)))
-            shutil.copytree(root, scratch / "tree", symlinks=True, ignore=shutil.ignore_patterns(
-                ".git", ".worktrees", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"))
-    except Exception as error:
-        (scratch / "error").write_text(str(error))
-        raise SystemExit(1) from None
+        project = state_command.project_at(root)
+        excluded = covered_tree.exclusions(None if project is None else project["kind"])
+        fingerprint = state_command.fingerprint(root, exclude_paths=excluded)
+    except (OSError, state_command.WhereError, state_command.DirtySubmodule, subprocess.CalledProcessError) as exc:
+        _preparation_error(scratch, "fingerprint", str(exc))
+        return
+    if fingerprint != head_tree:
+        raise ValueError("--head-tree differs from the current covered tree")
+    (scratch / "verified-tree").touch()
+    (scratch / "selection").touch()
+    try:
+        registration = probe_launch.project_registration(project, root, _probe_git)
+    except (OSError, ValueError, KeyError) as exc:
+        _preparation_error(scratch, "selection", str(exc))
+        return
+    cand_by_id = {c["id"]: c for c in cands}
+    ordered_candidates = [c["id"] for c in cands]
+    pool_sha256 = hashlib.sha256(
+        json.dumps(ordered_candidates, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+    effective_k = min(requested_k, len(ordered_candidates))
+    seed = f"{task}:{head_tree}:{pool_sha256}"
+    chosen = rank_candidates_sha256(seed, ordered_candidates, requested_k) if effective_k > 0 else []
+    selection = {
+        "pool": ordered_candidates, "digest": pool_sha256, "seed": seed,
+        "candidates": [cand_by_id[cid] for cid in chosen], "registration": registration,
+        "excluded": excluded,
+    }
+    pending = scratch / "selected.tmp"
+    pending.write_text(json.dumps(selection))
+    if time.monotonic() >= deadline:
+        return
+    pending.rename(scratch / "selected.json")
+    if chosen:
+        (scratch / "materialization").touch()
+        try:
+            probe_source.materialize(root, scratch / "tree", head_tree, _probe_git, _tree_entries)
+        except (OSError, ValueError) as exc:
+            _preparation_error(scratch, "materialization", str(exc))
 
 
-def _wait_for_preparation(scratch, deadline, *args) -> bool:
-    # Git, tasks and their descendants share the worker's process group. Keeping
-    # the tree and temporary fingerprint index under scratch lets the owner clean
-    # up after even an interrupted filesystem copy or unresponsive helper.
+def _preparation_error(scratch, stage, detail):
+    pending = scratch / "preparation-error.tmp"
+    pending.write_text(json.dumps({"stage": stage, "detail": detail}))
+    pending.rename(scratch / "preparation-error.json")
+
+
+def _work_until(scratch, deadline, action, *args) -> bool:
+    """Bound filesystem and Git operations and reap any children in the worker group."""
     if time.monotonic() >= deadline:
         return False
-    worker = multiprocessing.get_context("fork").Process(target=_prepare_probe, args=(scratch, deadline, *args))
+    error = scratch / "error"
+    error.unlink(missing_ok=True)
+
+    def work():
+        os.setsid()
+        try:
+            action(*args)
+        except (OSError, ValueError, state_command.DirtySubmodule, state_command.WhereError) as exc:
+            error.write_text(str(exc))
+            raise SystemExit(1) from None
+
+    worker = multiprocessing.get_context("fork").Process(target=work)
     worker.start()
     try:
         worker.join(max(0, deadline - time.monotonic()))
         if worker.exitcode not in (None, 0):
-            error = scratch / "error"
-            raise ValueError(error.read_text() if error.exists() else f"probe preparation exited {worker.exitcode}")
+            raise ValueError(error.read_text() if error.exists() else f"probe worker exited {worker.exitcode}")
         return worker.exitcode == 0 and time.monotonic() < deadline
     finally:
+        _reap_probe_worker(worker)
+
+
+def _reap_probe_worker(worker):
+    try:
+        os.killpg(worker.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    if worker.is_alive():
+        worker.kill()
+    worker.join()
+    worker.close()
+
+
+@contextmanager
+def _probe_scratch(deadline):
+    scratch = Path(tempfile.mkdtemp(prefix="flow-probe-")).resolve()
+    try:
+        yield scratch
+    finally:
+        # A cancelled filesystem phase can leave a partial copy. Give
+        # removal a small bounded grace once the check deadline is gone.
         try:
-            os.killpg(worker.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        if worker.is_alive():
-            worker.kill()
-        worker.join()
-        worker.close()
+            removed = _work_until(scratch, max(deadline, time.monotonic() + 0.25),
+                                  probe_source.discard, scratch)
+        except (OSError, ValueError) as exc:
+            print(f"flow-graph: probe scratch cleanup failed: {scratch}: {exc}", file=sys.stderr)
+        else:
+            if not removed:
+                print(f"flow-graph: probe scratch cleanup expired: {scratch}", file=sys.stderr)
 
 
-def _preparation_timeout(task, base_commit, head_tree, command, cwd_label, requested_k,
-                         max_seconds, disposition, phase):
+def _make_phase_copy(template: Path, phase: Path) -> None:
+    for dirname in ("home", "tmp", "pycache"):
+        (phase / dirname).mkdir()
+    shutil.copytree(template, phase / "tree", symlinks=True)
+
+
+def _probe_cwd(root: Path, value: str) -> str:
+    """Return --cwd as a normalized directory relative to root, or raise ValueError."""
+    if not value:
+        raise ValueError(f"--cwd {value!r} is empty; pass . for the repository root")
+    if Path(value).is_absolute():
+        raise ValueError(f"--cwd {value!r} must be relative to the repository root")
+    target = (root / value).resolve()
+    if not target.is_relative_to(root):
+        raise ValueError(f"--cwd {value!r} must stay inside the repository root {root}")
+    if not target.is_dir():
+        raise ValueError(f"--cwd {value!r} is not a directory under {root}")
+    rel = target.relative_to(root)
+    if omitted := [part for part in rel.parts if part in PROBE_COPY_OMITS]:
+        raise ValueError(f"--cwd {value!r} is inside {omitted[0]}, which the disposable copy omits")
+    return rel.as_posix()
+
+
+PROBE_RECEIPT_SCHEMA = 3
+
+
+def _probe_execution() -> dict:
     return {
-        "schema": 1, "kind": "stochastic-receipt", "step": "verified", "task": task,
+        "runner": {"name": "flow-graph", "procedure": 1,
+                   "source_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                   "python": {"implementation": platform.python_implementation(),
+                              "version": platform.python_version(), "executable": sys.executable}},
+        "verified_tree": None, "registration": None,
+        "budget_rule": "shared_monotonic_deadline", "phases": [],
+    }
+
+
+def _phase(kind, subject, start=None, origin=None, deadline=None, *, blocker=None):
+    return {"kind": kind, "subject": subject,
+            "start_s": None if start is None else round(max(0, start - origin), 3),
+            "remaining_s": None if start is None else round(max(0, deadline - start), 3),
+            "duration_s": 0, "stage": "blocked" if blocker else "setup",
+            "result": "blocked" if blocker else None, "blocker": blocker, "launch": None, "child": None}
+
+
+def _unfinished_preparation(task, base_commit, head_tree, command, cwd_label, requested_k,
+                            max_seconds, disposition, phase, execution, error=None):
+    stop = {"preparation_error": error} if error else {"preparation_timeout": phase}
+    return {
+        "schema": PROBE_RECEIPT_SCHEMA, "kind": "stochastic-receipt", "step": "verified", "task": task,
         "base_commit": base_commit, "head_tree": head_tree, "command": list(command),
         "environment": {"cwd": cwd_label}, "corpus_basis": None, "mechanism": "randomized_sample",
         "budget": {"requested_k": requested_k, "effective_k": None, "max_seconds": max_seconds,
                    "metered_cost_usd": 0.0},
-        "preparation_timeout": phase, "pool": None, "selection": None, "chosen": [], "outcomes": [],
-        "status": "incomplete", "disposition": disposition,
+        **stop, "pool": None, "selection": None, "chosen": [], "canaries": [],
+        "outcomes": [],
+        "status": "incomplete", "disposition": disposition, "execution": execution,
+    }
+
+
+def _phase_filesystem(control, template, phase, command, root, cwd_label, excluded, registration, cache, rewrite):
+    """Own the copy and its pinned inode before and after the controller launches the check."""
+    os.setsid()
+    stage = "setup"
+    try:
+        try:
+            _make_phase_copy(template, phase)
+            with rewrite(phase / "tree"):
+                stage = "resolution"
+                control.send((stage, None))
+                prepared = probe_launch.prepare_launch(
+                    command, root, phase, cwd_label, template, excluded, registration, cache)
+                control.send(("launch", prepared))
+                stage = "verification"
+                control.recv()
+            probe_source.verify_copy(template, phase / "tree")
+        finally:
+            probe_source.discard(phase)
+    except probe_source.IntegrityError as exc:
+        control.send((stage, f"probe integrity check failed: {exc}"))
+    except (OSError, ValueError) as exc:
+        control.send((stage, str(exc)))
+    else:
+        control.send(("finished", None))
+    finally:
+        control.close()
+
+
+@contextmanager
+def _phase_control(*args):
+    ctx = multiprocessing.get_context("fork")
+    controller, filesystem = ctx.Pipe()
+    worker = ctx.Process(target=_phase_filesystem, args=(filesystem, *args))
+    worker.start()
+    filesystem.close()
+    try:
+        yield controller
+    finally:
+        controller.close()
+        _reap_probe_worker(worker)
+
+
+def _take_phase_message(control, deadline):
+    if not control.poll(max(0, deadline - time.monotonic())):
+        raise TimeoutError
+    return control.recv()
+
+
+def _execute_probe_phase(scratch, origin, deadline, kind, subject, command, root, cwd_label,
+                         excluded, registration, cache, rewrite):
+    """Run one disposable check, retaining its child status through post-check verification."""
+    started = time.monotonic()
+    row = _phase(kind, subject, started, origin, deadline)
+    stdout, stderr, detail = "", "", None
+
+    def finish(result, diagnostic=None):
+        row.update(result=result, duration_s=round(max(0, time.monotonic() - started), 3))
+        return row, stdout, stderr, diagnostic
+
+    phase = Path(tempfile.mkdtemp(prefix="phase-", dir=scratch))
+    try:
+        with _phase_control(scratch / "tree", phase, command, root, cwd_label,
+                            excluded, registration, cache, rewrite) as control:
+            stage, error = _take_phase_message(control, deadline)
+            row["stage"] = stage
+            if error is not None:
+                return finish("infra_error", error)
+            stage, payload = _take_phase_message(control, deadline)
+            if stage != "launch":
+                return finish("infra_error", payload)
+            argv, env, row["launch"] = payload
+            launch_error = row["launch"]["resolution"].get("error")
+            if launch_error is not None:
+                control.send(None)
+                _take_phase_message(control, deadline)
+                return finish("infra_error", launch_error)
+
+            row["stage"] = "child"
+            child_started = []
+            rc, stdout, stderr, elapsed, timed_out = _run_bounded_command(
+                argv, phase / "tree" / cwd_label, env, deadline, on_started=child_started.append)
+            if child_started:
+                row["child"] = {"start_s": round(max(0, child_started[0] - origin), 3),
+                                "duration_s": elapsed, "exit_code": rc}
+            if timed_out:
+                return finish("timeout", "probe child deadline expired")
+            row["stage"] = "verification"
+            control.send(None)
+            _, detail = _take_phase_message(control, deadline)
+            if detail is not None:
+                return finish("infra_error", detail)
+    except TimeoutError:
+        return finish("timeout", f"probe {row['stage']} deadline expired")
+    except (EOFError, OSError, ValueError) as exc:
+        return finish("infra_error", str(exc) or "probe filesystem worker ended without a result")
+
+    row["stage"] = "complete"
+    if kind == "baseline":
+        result = "passed" if rc == 0 else "infra_error"
+        if rc != 0:
+            detail = f"Unmutated baseline check failed (exit {rc}); output tail: {_output_tail(stdout, stderr)}"
+    elif kind == "canary":
+        result = "loaded" if rc != 0 else "not_loaded"
+    elif rc == 0:
+        result = "survived_behavior_change"
+    elif _is_infra_failure(rc, stdout + "\n" + stderr):
+        result = "infra_error"
+        detail = f"Check command failed with infrastructure exit {rc}; output tail: {_output_tail(stdout, stderr)}"
+    else:
+        result = "killed"
+    return finish(result, detail)
+
+
+def _phase_exit(phase: dict) -> tuple[int, float]:
+    child = phase["child"]
+    return (124 if phase["result"] == "timeout" else child["exit_code"] if child else 127,
+            child["duration_s"] if child else 0.0)
+
+
+def _unloaded_canary_outcome(cand: dict, canary: dict, check: str) -> dict:
+    """A candidate in a file whose canary did not show the check loading the copy: no verdict."""
+    rel = canary["file"]
+    if canary["result"] == "not_loaded":
+        result, rationale = "infra_error", (
+            f"Canary for {rel} exited 0: the check passed with the probe copy of {rel} made to raise on "
+            f"load, so no mutant in it can be judged. Likely causes: an editable install (.pth) or "
+            f"PYTHONPATH entry that resolves the module outside the copy, a check that does not cover "
+            f"{rel}, or a check that catches the load failure and exits 0")
+    elif canary["result"] == "timeout":
+        result, rationale = "timeout", f"Canary for {rel} timed out before its candidates ran"
+    else:
+        result, rationale = "infra_error", f"Canary for {rel} could not run the check"
+    return {
+        "id": cand["id"], "location": cand["location"], "mutation": cand["mutation"], "result": result,
+        "test_or_check": check, "exit_code": canary["exit_code"], "elapsed_s": 0.0,
+        "rationale": rationale, "counterexample": None,
     }
 
 
@@ -769,226 +1028,139 @@ def run_probe(
     disposition: str | None = None,
     diff_scope: bool = True,
     deadline: float | None = None,
+    uv_cache_dir: str | Path | None = None,
 ) -> dict:
-    """Run a bounded guard-mutation probe in an isolated disposable copy."""
+    """Run a guard-mutation sample under one deadline and record each phase's observations."""
     if deadline is None:
         deadline = time.monotonic() + max_seconds
-    fallback_check = " ".join(command)
-
+    origin = deadline - max_seconds
+    execution = _probe_execution()
+    phases = execution["phases"]
+    prep = _phase("preparation", None, origin, origin, deadline)
+    phases.append(prep)
+    fallback = " ".join(command)
     outcomes: list[dict] = []
-    has_incomplete = False
-    with tempfile.TemporaryDirectory(prefix="flow-probe-") as tmp_dir_str:
-        tmp_dir = Path(tmp_dir_str)
-        root_resolved = root.resolve()
-        if tmp_dir.resolve().is_relative_to(root_resolved):
+    canaries: list[dict] = []
+    with _probe_scratch(deadline) as scratch:
+        root = root.resolve()
+        if scratch.is_relative_to(root):
             raise ValueError("probe scratch must be outside the source checkout")
-        prepared = _wait_for_preparation(tmp_dir, deadline, root_resolved, files, base_commit, head_tree,
-                                         diff_scope, task, requested_k)
-        selected = tmp_dir / "selected.json"
+        prepared = _work_until(scratch, deadline, _prepare_probe, scratch, deadline, root, files,
+                               base_commit, head_tree, diff_scope, task, requested_k)
+        prep["duration_s"] = round(max(0, time.monotonic() - origin), 3)
+        selected = scratch / "selected.json"
+        error_file = scratch / "preparation-error.json"
+        error = json.loads(error_file.read_text()) if error_file.is_file() else None
+        prepared = prepared and error is None
+        if (scratch / "verified-tree").exists():
+            execution["verified_tree"] = head_tree
         if not selected.is_file():
-            phase = next((p for p in ("selection", "fingerprint") if (tmp_dir / p).exists()), "enumeration")
-            return _preparation_timeout(task, base_commit, head_tree, command, cwd_label, requested_k,
-                                        max_seconds, disposition, phase)
+            stage = ("selection" if execution["verified_tree"] is not None else
+                     "fingerprint" if (scratch / "fingerprint").exists() else "enumeration")
+            prep.update(stage=stage, result="infra_error" if error else "timeout")
+            return _unfinished_preparation(task, base_commit, head_tree, command, cwd_label, requested_k,
+                                           max_seconds, disposition, stage, execution, error)
         selection = json.loads(selected.read_text())
-        ordered_candidates = selection["pool"]
-        pool_sha256 = selection["digest"]
-        seed = selection["seed"]
-        cand_by_id = {c["id"]: c for c in selection["candidates"]}
-        chosen = list(cand_by_id)
-        effective_k = len(chosen)
-        if chosen:
-            sandbox_dir = tmp_dir / "tree"
-            pycache_dir = tmp_dir / "pycache"
-            excluded = json.loads((tmp_dir / "excluded.json").read_text()) if prepared else ()
-            sandbox_cmd = _remap_command_for_sandbox(command, root_resolved, sandbox_dir)
-            sub_env = os.environ.copy()
-            sub_env["PYTHONDONTWRITEBYTECODE"] = "1"
-            sub_env["PYTHONPYCACHEPREFIX"] = str(pycache_dir)
-            existing_pp = sub_env.get("PYTHONPATH", "")
-            sub_env["PYTHONPATH"] = f"{sandbox_dir}{os.pathsep}{existing_pp}" if existing_pp else str(sandbox_dir)
+        candidates = selection["candidates"]
+        chosen = [c["id"] for c in candidates]
+        registration = selection["registration"]
+        execution["registration"] = registration
+        prep.update(stage="complete" if prepared or not chosen else "materialization",
+                    result="ready" if prepared or not chosen else "infra_error" if error else "timeout")
 
-            def run_check(candidate=None):
-                started = time.monotonic()
-                try:
-                    if started < deadline:
-                        _verify_probe_copy(root_resolved, sandbox_dir, head_tree, excluded, deadline)
-                    if time.monotonic() < deadline:
-                        mutation = _mutated_probe_file(sandbox_dir, candidate) if candidate else nullcontext()
-                        with mutation:
-                            return _run_bounded_command(sandbox_cmd, sandbox_dir, sub_env, deadline)
-                except TimeoutError:
-                    pass
-                return None, "", "probe verification deadline expired", round(time.monotonic() - started, 3), True
+        def check(kind, subject=None, rewrite=lambda _: nullcontext()):
+            phase, stdout, stderr, detail = _execute_probe_phase(
+                scratch, origin, deadline, kind, subject, command, root, cwd_label,
+                selection["excluded"], registration, uv_cache_dir, rewrite)
+            phases.append(phase)
+            return phase, stdout, stderr, detail
 
-            try:
-                if prepared:
-                    base_rc, base_out, base_err, base_elapsed, base_to = run_check()
-                else:
-                    base_rc, base_out, base_err, base_elapsed, base_to = None, "", "", 0.0, True
-            except OSError as e:
-                base_rc, base_out, base_err, base_elapsed, base_to = 127, "", str(e), 0.0, False
+        def block(kind, subject, cause):
+            phase = _phase(kind, subject, blocker=cause)
+            phases.append(phase)
+            return phase
 
-            if base_to:
-                has_incomplete = True
-                for cid in chosen:
-                    cand = cand_by_id[cid]
-                    outcomes.append(
-                        {
-                            "id": cid,
-                            "location": cand["location"],
-                            "mutation": cand["mutation"],
-                            "result": "timeout",
-                            "test_or_check": fallback_check,
-                            "exit_code": 124,
-                            "elapsed_s": base_elapsed,
-                            "rationale": ("Unmutated baseline check timed out" if prepared else
-                                          "Sandbox preparation timed out before the baseline ran"),
-                            "counterexample": None,
-                        }
-                    )
-            elif base_rc != 0:
-                has_incomplete = True
-                for cid in chosen:
-                    cand = cand_by_id[cid]
-                    outcomes.append(
-                        {
-                            "id": cid,
-                            "location": cand["location"],
-                            "mutation": cand["mutation"],
-                            "result": "infra_error",
-                            "test_or_check": fallback_check,
-                            "exit_code": base_rc if base_rc is not None else 127,
-                            "elapsed_s": base_elapsed,
-                            "rationale": (f"Unmutated baseline check failed (exit {base_rc}); "
-                                          f"output tail: {_output_tail(base_out, base_err)}"),
-                            "counterexample": None,
-                        }
-                    )
+        if candidates:
+            baseline_detail = None
+            if not prepared:
+                baseline = block("baseline", None, "preparation")
+                baseline_detail = (error["detail"] if error else
+                                   "Sandbox preparation timed out before the baseline ran")
+            elif time.monotonic() >= deadline:
+                baseline = block("baseline", None, "deadline")
+                baseline_detail = "Probe deadline expired before the baseline ran"
             else:
-                for cid in chosen:
-                    cand = cand_by_id[cid]
-                    try:
-                        rc, out_str, err_str, elapsed, timed_out = run_check(cand)
-                        combined = out_str + "\n" + err_str
-                        if timed_out:
-                            has_incomplete = True
-                            outcomes.append(
-                                {
-                                    "id": cid,
-                                    "location": cand["location"],
-                                    "mutation": cand["mutation"],
-                                    "result": "timeout",
-                                    "test_or_check": fallback_check,
-                                    "exit_code": 124,
-                                    "elapsed_s": elapsed,
-                                    "rationale": None,
-                                    "counterexample": None,
-                                }
-                            )
-                        elif rc == 0:
-                            outcomes.append(
-                                {
-                                    "id": cid,
-                                    "location": cand["location"],
-                                    "mutation": cand["mutation"],
-                                    "result": "survived_behavior_change",
-                                    "test_or_check": fallback_check,
-                                    "exit_code": 0,
-                                    "elapsed_s": elapsed,
-                                    "rationale": None,
-                                    "counterexample": (
-                                        f"Guard mutation at {cand['location']} "
-                                        f"({cand['mutation']['before']} -> {cand['mutation']['after']}) exited 0 under {fallback_check}"
-                                    ),
-                                }
-                            )
-                        elif _is_infra_failure(rc if rc is not None else 127, combined):
-                            has_incomplete = True
-                            outcomes.append(
-                                {
-                                    "id": cid,
-                                    "location": cand["location"],
-                                    "mutation": cand["mutation"],
-                                    "result": "infra_error",
-                                    "test_or_check": fallback_check,
-                                    "exit_code": rc if rc is not None else 127,
-                                    "elapsed_s": elapsed,
-                                    "rationale": (f"Check command failed with infrastructure exit {rc}; "
-                                                  f"output tail: {_output_tail(out_str, err_str)}"),
-                                    "counterexample": None,
-                                }
-                            )
-                        else:
-                            outcomes.append(
-                                {
-                                    "id": cid,
-                                    "location": cand["location"],
-                                    "mutation": cand["mutation"],
-                                    "result": "killed",
-                                    "test_or_check": _extract_failing_check(combined, fallback_check),
-                                    "exit_code": rc if rc is not None else 1,
-                                    "elapsed_s": elapsed,
-                                    "rationale": None,
-                                    "counterexample": None,
-                                }
-                            )
-                    except OSError as e:
-                        has_incomplete = True
-                        outcomes.append(
-                            {
-                                "id": cid,
-                                "location": cand["location"],
-                                "mutation": cand["mutation"],
-                                "result": "infra_error",
-                                "test_or_check": fallback_check,
-                                "exit_code": 127,
-                                "elapsed_s": 0.0,
-                                "rationale": f"OSError running check: {e}",
-                                "counterexample": None,
-                            }
-                        )
+                baseline, _, _, baseline_detail = check("baseline")
+            by_file = {}
+            canary_details = {}
+            if baseline["result"] == "passed":
+                first_by_file = {}
+                for candidate in candidates:
+                    first_by_file.setdefault(candidate["file"], candidate)
+                for rel, candidate in first_by_file.items():
+                    if time.monotonic() >= deadline:
+                        break
+                    phase, _, _, detail = check("canary", rel, lambda copy: _canary_probe_file(
+                        copy, rel, candidate["blob"]))
+                    rc, elapsed = _phase_exit(phase)
+                    canary = {"file": rel, "result": phase["result"], "exit_code": rc, "elapsed_s": elapsed}
+                    canaries.append(canary)
+                    by_file[rel] = canary
+                    canary_details[rel] = detail
 
-    if len(ordered_candidates) == 0:
-        status = "not-applicable"
-    elif has_incomplete:
-        status = "incomplete"
-    else:
-        status = "complete"
+            for candidate in candidates:
+                cid, rel = candidate["id"], candidate["file"]
+                outcome = {"id": cid, "location": candidate["location"], "mutation": candidate["mutation"],
+                           "test_or_check": fallback, "rationale": None, "counterexample": None}
+                canary = by_file.get(rel)
+                if baseline["result"] != "passed":
+                    cause = "preparation" if not prepared else "baseline"
+                    block("mutant", cid, cause)
+                    rc, elapsed = _phase_exit(baseline)
+                    result = "infra_error" if error or baseline["result"] == "infra_error" else "timeout"
+                    outcome.update(result=result, exit_code=124 if result == "timeout" else rc,
+                                   elapsed_s=elapsed, rationale=baseline_detail)
+                elif canary and canary["result"] != "loaded":
+                    block("mutant", cid, "canary")
+                    outcome = _unloaded_canary_outcome(candidate, canary, fallback)
+                    if canary["result"] == "infra_error" and canary_details[rel]:
+                        outcome["rationale"] = canary_details[rel]
+                elif not canary or time.monotonic() >= deadline:
+                    block("mutant", cid, "deadline")
+                    outcome.update(result="timeout", exit_code=124, elapsed_s=0,
+                                   rationale="Probe deadline expired before the mutant launched")
+                else:
+                    phase, stdout, stderr, detail = check("mutant", cid, lambda copy: _mutated_probe_file(
+                        copy, candidate))
+                    rc, elapsed = _phase_exit(phase)
+                    result = phase["result"]
+                    outcome.update(result=result, exit_code=rc, elapsed_s=elapsed, rationale=detail)
+                    if result == "survived_behavior_change":
+                        mutation = candidate["mutation"]
+                        outcome["counterexample"] = (
+                            f"Guard mutation at {candidate['location']} "
+                            f"({mutation['before']} -> {mutation['after']}) exited 0 under {fallback}")
+                    elif result == "killed":
+                        outcome["test_or_check"] = _extract_failing_check(stdout + "\n" + stderr, fallback)
+                outcomes.append(outcome)
 
+    status = ("not-applicable" if not chosen else "incomplete"
+              if any(o["result"] in {"infra_error", "timeout"} for o in outcomes) else "complete")
     return {
-        "schema": 1,
-        "kind": "stochastic-receipt",
-        "task": task,
-        "step": "verified",
-        "base_commit": base_commit,
-        "head_tree": head_tree,
-        "corpus_basis": None,
+        "schema": PROBE_RECEIPT_SCHEMA, "kind": "stochastic-receipt", "step": "verified", "task": task,
+        "base_commit": base_commit, "head_tree": head_tree, "corpus_basis": None,
         "mechanism": "randomized_sample",
-        "pool": {
-            "kind": "guard_mutations",
-            "rule": "ast_if_guard_disable_v1: single-line Python AST if/elif guard condition replaced with False",
-            "ordered_candidates": ordered_candidates,
-            "ordered_candidates_ref": None,
-            "pool_sha256": pool_sha256,
-        },
-        "budget": {
-            "requested_k": requested_k,
-            "effective_k": effective_k,
-            "max_seconds": max_seconds,
-            "metered_cost_usd": 0.0,
-        },
-        "selection": {
-            "algorithm": "sha256_ranking_v1",
-            "seed": seed,
-            "requested_k": requested_k,
-            "effective_k": effective_k,
-        },
-        "command": list(command),
-        "environment": {"cwd": cwd_label},
-        "status": status,
-        "disposition": disposition if status == "incomplete" else None,
-        "chosen": chosen,
-        "outcomes": outcomes,
+        "pool": {"kind": "guard_mutations",
+                 "rule": "ast_if_guard_disable_v1: single-line Python AST if/elif guard condition replaced with False",
+                 "ordered_candidates": selection["pool"], "ordered_candidates_ref": None,
+                 "pool_sha256": selection["digest"]},
+        "budget": {"requested_k": requested_k, "effective_k": len(chosen), "max_seconds": max_seconds,
+                   "metered_cost_usd": 0.0},
+        "selection": {"algorithm": "sha256_ranking_v1", "seed": selection["seed"],
+                      "requested_k": requested_k, "effective_k": len(chosen)},
+        "command": list(command), "environment": {"cwd": cwd_label},
+        "status": status, "disposition": disposition if status == "incomplete" else None,
+        "chosen": chosen, "canaries": canaries, "outcomes": outcomes, "execution": execution,
     }
 
 
@@ -1031,7 +1203,7 @@ def _handle_probe_signal(signum: int, _frame) -> None:
 def _run_probe_cli(rest: list[str]) -> int:
     if "--" not in rest:
         print(
-            "flow-graph: usage: flow-graph run-probe --task ID --base SHA --head-tree SHA --output PATH [--k N] [--timeout-s S] [--cwd DIR] [--disposition TEXT] [--no-git-diff] [--file REL ...] -- CMD [ARG ...]",
+            "flow-graph: usage: flow-graph run-probe --task ID --base SHA --head-tree SHA --output PATH [--k N] [--timeout-s S] [--cwd DIR] [--disposition TEXT] [--uv-cache-dir DIR] [--no-git-diff] [--file REL ...] -- CMD [ARG ...]",
             file=sys.stderr,
         )
         return 2
@@ -1041,7 +1213,7 @@ def _run_probe_cli(rest: list[str]) -> int:
         print("flow-graph: run-probe requires a test command after '--'", file=sys.stderr)
         return 2
 
-    task = base = head_tree = output = disposition = None
+    task = base = head_tree = output = disposition = uv_cache_dir = None
     cwd_label = "."
     req_k, timeout_s = 3, 60
     diff_scope = True
@@ -1070,6 +1242,8 @@ def _run_probe_cli(rest: list[str]) -> int:
             cwd_label = val
         elif flag == "--disposition":
             disposition = val
+        elif flag == "--uv-cache-dir":
+            uv_cache_dir = val
         elif flag == "--file":
             files.append(val)
         elif flag == "--k":
@@ -1096,8 +1270,14 @@ def _run_probe_cli(rest: list[str]) -> int:
         )
         return 2
 
-    deadline = time.monotonic() + timeout_s
+    origin = time.monotonic()
+    deadline = origin + timeout_s
     work_root = Path.cwd().resolve()
+    try:
+        cwd_label = _probe_cwd(work_root, cwd_label)
+    except ValueError as e:
+        print(f"flow-graph: {e}", file=sys.stderr)
+        return 2
     out_path = Path(output).resolve()
     if out_path.is_relative_to(work_root):
         print(
@@ -1122,8 +1302,12 @@ def _run_probe_cli(rest: list[str]) -> int:
             local = _probe_git(work_root, "rev-parse", "--local-env-vars",
                                env=discovery_env, deadline=deadline).decode().splitlines()
         except TimeoutError:
-            doc = _preparation_timeout(task, base, head_tree, command, cwd_label, req_k,
-                                       timeout_s, disposition, "discovery")
+            execution = _probe_execution()
+            phase = _phase("preparation", None, origin, origin, deadline)
+            phase.update(stage="discovery", result="timeout", duration_s=round(time.monotonic() - origin, 3))
+            execution["phases"].append(phase)
+            doc = _unfinished_preparation(task, base, head_tree, command, cwd_label, req_k,
+                                       timeout_s, disposition, "discovery", execution)
         else:
             inherited = {k: os.environ.pop(k) for k in [*local, "GIT_QUARANTINE_PATH", "GIT_NAMESPACE"] if k in os.environ}
             doc = run_probe(
@@ -1139,6 +1323,7 @@ def _run_probe_cli(rest: list[str]) -> int:
                 disposition=disposition,
                 diff_scope=diff_scope,
                 deadline=deadline,
+                uv_cache_dir=uv_cache_dir,
             )
     except Exception as e:
         print(f"flow-graph: {e}", file=sys.stderr)
@@ -1150,7 +1335,14 @@ def _run_probe_cli(rest: list[str]) -> int:
 
     try:
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=out_path.parent,
+                                         prefix=f".{out_path.name}.", delete=False) as pending:
+            try:
+                pending.write(json.dumps(doc, indent=2, ensure_ascii=False) + "\n")
+                pending.close()
+                os.replace(pending.name, out_path)
+            finally:
+                Path(pending.name).unlink(missing_ok=True)
     except Exception as e:
         print(f"flow-graph: {e}", file=sys.stderr)
         return 1

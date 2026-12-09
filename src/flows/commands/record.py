@@ -3,12 +3,13 @@
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
+import re
 import tempfile
 
 from flows import flow_state, task_records
 from flows.commands.refusal import Refusal, Usage
 from flows.review import dispatch, identity, render, rounds
-from flows.review.artifacts import BindingError, StaleTree, bind_relayed, bind_revision
+from flows.review.artifacts import BindingError, StaleTree, bind_relayed, bind_revision, refuse_input_in_tree
 from flows.review.contracts import ContractError, encode, parse_review, validate_stored_review
 
 __all__ = ["ATTEMPTS", "RejectedReview", "record"]
@@ -19,11 +20,12 @@ class RejectedReview(Refusal):
 
 ATTEMPTS = 3
 ROUTES = {
-    "spec": "pin the reviewed revision by commit, or review the current revision",
-    "plan": "pin the reviewed revision by commit, or review the current revision",
+    "file": "pin the reviewed revision by commit, or review the current revision",
+    "pinned": "correct the pinned commit and path so they name the reviewed bytes, or review the current revision",
     "impl": "rerun from a checkout whose flow-state fingerprint matches the reviewed tree, "
             "if that tree can be reproduced, or review the current tree",
 }
+OVERRIDE = re.compile(r"arm: \S+ (?:—|–|--|-) override: .+$")
 SIBLINGS = ("sibling Claude subagents share their parent's session, so a second review of one "
             "revision from that session collides until relay binds each subagent (relay-d519ef)")
 
@@ -88,7 +90,10 @@ def _bind(task_id, kind, ref, checkout, relay):
         return bind_revision(task_id, kind, ref, checkout)
     except BindingError as error:
         refusal = RejectedReview if isinstance(error, StaleTree) else Refusal
-        route = ROUTES[kind] if relay is None else "use the locally available reviewed commit in the active task checkout"
+        if relay is not None:
+            route = "use the locally available reviewed commit in the active task checkout"
+        else:
+            route = ROUTES["impl" if kind == "impl" else "pinned" if "commit" in ref else "file"]
         raise refusal(f"{error}. This review was never recorded: {route}") from error
 
 
@@ -105,6 +110,25 @@ def _refuse_duplicate(stored, bound, reviewer):
             why = f"; {SIBLINGS}" if reviewer["harness"] == "claude-code" else ""
             raise RejectedReview(f"{session} already recorded {render.address(review.document)} for this revision "
                           f"with different input; review not recorded{why}")
+
+
+def _refuse_note_only(task_id, show):
+    """A hand-written `review: impl round <n>` note as the gate window's latest round. The note
+    names no tree or session, so a record now may be the same review: it would take <n+1>,
+    count twice and leave <n> unresolved (flows-dcf203). The user's recorded override after
+    that note is the documented recovery, and later reviews then record from <n+1>."""
+    n = rounds.note_only_impl_round(show)
+    if n is None:
+        return
+    notes = show["task"].get("notes") or []
+    last = max(i for i, note in enumerate(notes) if rounds.review_note_round(note["text"]) == ("impl", n))
+    if any(OVERRIDE.match(note["text"].strip()) for note in notes[last + 1:]):
+        return
+    raise Refusal(f"impl round {n} on {task_id} is note only: a review note with no typed record, and the "
+                  f"writer cannot tell whether this is the same review. Recording it would reserve round {n + 1}, "
+                  f"counting that review twice and leaving round {n} unresolved. Nothing was reserved or written. "
+                  "Recover as \"Note-only review rounds\" in `docs/flow-machine.md` says; after the user's "
+                  f"override is on the task, later reviews record from round {n + 1}.")
 
 
 def _stored_ref(submitted, bound):
@@ -208,6 +232,12 @@ def record(task_id: str, file: Path, fallback_for: str | None, checkout: Path,
         if dispatch_key is not None:
             raise RejectedReview("--dispatch-key applies to implementation reviews")
         return _record(task_id, submitted, raw, checkout, mode, recorder, reviewer, quiet=quiet)
+    if relay is None:
+        # A relayed review names a historical commit, so its input file cannot move what it binds.
+        try:
+            refuse_input_in_tree(file, checkout)
+        except BindingError as error:
+            raise Refusal(f"{error}; review not recorded") from error
     evidence = dispatch.band_evidence(task_id, dispatch_key, checkout) if dispatch_key else None
     with dispatch.source(task_id) as (show, pin):
         if dispatch_key is None:
@@ -231,6 +261,7 @@ def _record(task_id, submitted, raw, checkout, mode, recorder, reviewer, show=No
         elif dispatch_key is None:
             retry = _retry(stored, input_sha256, reviewer.get("session"))
         else:
+            _refuse_note_only(task_id, snapshot)
             slot, receipt, snapshot, revisions = dispatch.binding(snapshot, dispatch_key, reviewer, mode, input_sha256, evidence)
             retry = dispatch.replay(receipt, stored, input_sha256) if receipt else None
             if retry is None and slot["request"]["tree"] != submitted["artifact"]["ref"]["tree"]:
@@ -238,6 +269,8 @@ def _record(task_id, submitted, raw, checkout, mode, recorder, reviewer, show=No
         if retry is not None:
             _print("already recorded", retry.document, retry.raw, quiet=quiet)
             return 0
+        if kind == "impl" and dispatch_key is None:
+            _refuse_note_only(task_id, snapshot)
         if bound is None:
             bound = _bind(task_id, kind, submitted["artifact"]["ref"], checkout, relay)
         _refuse_duplicate(stored, bound, reviewer)

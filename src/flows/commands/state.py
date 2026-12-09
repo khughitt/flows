@@ -30,7 +30,7 @@ from flows import covered_tree, gate_state
 from flows.covered_tree import git
 
 __all__ = ["DirtySubmodule", "OwnerLookupError", "PLAN_BASE_HEAD", "WhereError",
-           "check_note", "excluded", "fingerprint", "git", "main", "plan_base", "render", "state_of"]
+           "check_note", "excluded", "fingerprint", "git", "main", "plan_base", "project_at", "render", "state_of"]
 
 PLAN_BASE_HEAD = "plan base:"
 PLAN_BASE_RE = re.compile(r"plan base: ([0-9a-f]{40})(?: (refs/heads/[^\s]+))?")
@@ -197,12 +197,8 @@ class WhereError(Exception):
     pass
 
 
-def excluded(repo: Path) -> tuple[str, ...]:
-    """The bookkeeping paths the fingerprint leaves out: the task records and working
-    documents an in-tree project keeps beside its code. A detached or linked project keeps
-    them elsewhere, so whatever lives at those paths in its code tree is the repository's
-    own content and is covered. `tasks where` names the project's kind; a path under no
-    project keeps the exclusions, and its failure stops the fingerprint."""
+def project_at(repo: Path) -> dict | None:
+    """Read the local project identity for a checkout, distinguishing failure from absence."""
     exe = os.environ.get("FLOW_STATE_TASKS", "tasks")
     try:
         r = subprocess.run([exe, "where", str(repo), "--json"], text=True, capture_output=True)
@@ -213,12 +209,19 @@ def excluded(repo: Path) -> tuple[str, ...]:
     try:
         project = json.loads(r.stdout)["project"]
         kind = None if project is None else project["kind"]
-        return covered_tree.exclusions(kind)
+        covered_tree.exclusions(kind)
     except (ValueError, KeyError, TypeError) as e:
         raise WhereError(f"tasks where {repo} gave an unreadable answer ({e}): {r.stdout.strip()[:200]}")
+    return project
 
 
-def fingerprint(repo: Path, mode: str = "worktree") -> str:
+def excluded(repo: Path) -> tuple[str, ...]:
+    """Exclude colocated task records and working documents from a covered tree."""
+    project = project_at(repo)
+    return covered_tree.exclusions(None if project is None else project["kind"])
+
+
+def fingerprint(repo: Path, mode: str = "worktree", *, exclude_paths: tuple[str, ...] | None = None) -> str:
     if mode not in ("worktree", "index", "head"):
         raise ValueError(mode)
     if mode != "head":
@@ -237,7 +240,8 @@ def fingerprint(repo: Path, mode: str = "worktree") -> str:
             shutil.copy(git_dir / "index", index)
             if mode == "worktree":
                 git(repo, "add", "-A", env=env)
-        return covered_tree.write_index_tree(repo, excluded(repo), env)
+        paths = excluded(repo) if exclude_paths is None else exclude_paths
+        return covered_tree.write_index_tree(repo, paths, env)
 
 
 # --- CLI --------------------------------------------------------------------

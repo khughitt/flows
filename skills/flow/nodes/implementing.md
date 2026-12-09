@@ -15,7 +15,10 @@ and failure contract. First read `review show <id> --kind impl` and the notes:
 active rounds follow the last gate note. Resolve an incomplete record before a
 new round; finish an earlier-procedure window under that procedure.
 
-1. **Prepare.** Rerun the checks on the tree you will gate, settle every case
+1. **Prepare.** Before dispatching the reviewer, run
+   `git merge-base --is-ancestor <base> HEAD` against the base branch tip.
+   If it has moved ahead, merge it into the task branch without rebasing.
+   Rerun the checks on the tree you will gate, settle every case
    a test names, and sweep for any pattern you fixed in one place. For direct
    work, record 3–5 task-specific failure modes or boundary inputs in Review
    Focus before verification and pin a test to each.
@@ -58,13 +61,74 @@ gate says `review: deferred to <parent-id>`, which is not a review.
 For Python parser, state reducer, validator, CLI contract or store reader
 changes, probe `if`/`elif` guards in regular files in `<f>` (`ast_if_guard_disable_v1`).
 Non-Python changes use targeted manual breaks.
-`~/.agents/bin/flow-graph run-probe --task <id> --base <base-sha> --head-tree <f> --output <dir>/stochastic-receipt.json [--file <rel-path> ...] -- <test-cmd>`
-(k 3, 60 s, `$0.00`). Triage, then `check-receipt <receipt>`. Empty pool:
+`~/.agents/bin/flow-graph run-probe --task <id> --base <base-sha> --head-tree <f> --output <dir>/stochastic-receipt.json [--file <rel-path> ...] [--timeout-s <seconds>] [--uv-cache-dir DIR] -- <test-cmd>`
+(defaults: k 3, 60 s, `$0.00`). Choose the narrowest focused command covering
+the selected files, using a `-k` filter where it preserves coverage. Time one
+run. Estimate (k + files + 1) times that run, files being the distinct files
+of the selected candidates (one canary run each), plus headroom for setup and variation.
+If the estimate exceeds 60 s, set `--timeout-s` to cover it. Name
+the value in `--checks`; the receipt records `budget.max_seconds`.
+Triage, then run `check-receipt <receipt>`. An empty pool is
 `not-applicable`. Give equivalent or invalid mutants a rationale. Kill
 `survived_behavior_change` with a new RED → GREEN test before advancing.
 For `timeout` or `infra_error`, set `disposition` to `retried_narrower:` or
-`deferred_with_reason:` before advancing. In `--checks`, e.g. `stochastic_probe 2/2
-complete (1 killed, 1 equivalent_or_redundant, pool e4c321dc)`.
+`deferred_with_reason:` before advancing. A `not_loaded` canary means the
+check passed with a load failure planted. Put the copy's source first on the
+import path, cover the file, or make the check fail on a load error.
+In `--checks`, use a line such as `stochastic_probe 2/2 complete
+(1 killed, 1 equivalent_or_redundant, pool e4c321dc)`.
+
+The copy holds covered source. When the test recipe needs Git, registration
+or ignored dependencies, launch it from the hydrated task worktree and pass
+absolute test and import paths from the copy. Run the following as an external
+script with `-- sh /path/to/wrapper.sh`. Substitute your worktree, project
+prefix, import root and test file. The example uses the default probe cwd.
+With `--cwd checks`, set `copy=$(cd .. && pwd)` instead. Use the appropriate
+number of parents for a deeper `--cwd`.
+
+```sh
+set -eu
+copy=$PWD
+cd "/path/to/task-worktree"
+where=$(tasks where --json)
+prefix=$(printf '%s\n' "$where" | python3 -c '
+import json, sys
+project = json.load(sys.stdin)["project"] or {}
+print(project.get("prefix", "") if project.get("registered") else "")
+')
+test "$prefix" = expected-prefix || {
+    echo "Missing expected project registration in the probe HOME" >&2
+    exit 4
+}
+export PYTHONPATH="$copy/src:$copy"
+exec just test-one "$copy/tests/test_feature.py"
+```
+
+For a recipe like lore's that prepends its own `src`, replace the final
+`exec` line with the following. This preserves the worktree justfile,
+`tt test-one`, the dependency guard, locked interpreter, pytest flags and
+JUnit destination. The replacement is scoped to this invocation.
+
+```sh
+test -x .venv/bin/python || { echo "Missing hydrated worktree .venv" >&2; exit 4; }
+export PROBE_COPY_SRC="$copy/src"
+one_cmd=$(just --evaluate one_cmd)
+patched=$(printf '%s\n' "$one_cmd" | sed 's/PYTHONPATH="src/PYTHONPATH="$PROBE_COPY_SRC/')
+test "$one_cmd" != "$patched" || { echo "Inspect the recipe import prefix" >&2; exit 4; }
+exec just --set one_cmd "$patched" test-one "$copy/tests/test_feature.py"
+```
+
+For uv-based recipes, pass `--uv-cache-dir /absolute/warm-cache` before
+the command separator. Check the named cache and the worktree's pinned
+environment before the sample. For a project recipe like sci's, in its
+`python/` directory, use `uv sync --check --frozen --offline --no-python-downloads`
+to check the existing environment. For an hq-style `uv run --with` recipe,
+require the pinned interpreter and exact dependencies in the named offline
+cache. Run its dependency-resolution preflight offline with those same pins
+before sampling. If a prerequisite is missing, print which one and fail
+the baseline as infrastructure. Provision dependencies outside the probe.
+The runner records the immediate wrapper program and the supplied environment.
+Use the canary to establish that the check exercised the selected copy.
 
 ### Fresh-Context Code Reviewer Prompt
 
@@ -72,5 +136,5 @@ complete (1 killed, 1 equivalent_or_redundant, pool e4c321dc)`.
 You are performing a fresh-context independent code review for task <TASK_ID> in <WORKTREE_ABS_PATH> at covered tree `<TREE_F>`.
 Read the raw evidence: the spec/plan/brief, `git diff <BASE_SHA> <TREE_F> --` (a corrective re-review: `git diff <PREV_REVIEWED_TREE> <TREE_F> --`; never `<BASE_SHA>..HEAD`; in-tree, ignore the excluded tasks/, docs/specs/, docs/plans/), tests and receipts, not the implementer's summary.
 Confirm you have a shell, then execute as well as read: hand-trace the hardest assertions, run hostile and boundary inputs and the downstream consumer, try delete/rename/symlink cases where files or hooks are touched, and check every `Review Focus` item.
-Write your full report to <REPORT_PATH>. Write your review as JSON outside the covered tree in the submitted shape of <FLOWS_ROOT>/flow/schemas/review-record.schema.json (`artifact` `{"kind": "impl", "ref": {"tree": "<TREE_F>"}}`; findings with severity critical|important|minor and kind defect|decision; `verdict`, `summary`, `prior` rechecks, `consequences`, `limits` naming what you did not run; omit `round`, `reviewer`, `recorded`, `input_sha256`, `repository`, `blob`), and as your last step run `<FLOWS_ROOT>/bin/review record <TASK_ID> <JSON_PATH>` from <WORKTREE_ABS_PATH>; end with the handoff it prints. If it cannot run, return the JSON in a fenced block and say why.
+Write your review as JSON outside the covered tree in the submitted shape of <FLOWS_ROOT>/flow/schemas/review-record.schema.json (`artifact` `{"kind": "impl", "ref": {"tree": "<TREE_F>"}}`; findings with severity critical|important|minor and kind defect|decision; `verdict`, `summary`, `prior` rechecks, `consequences`, `limits` naming what you did not run; omit `round`, `reviewer`, `recorded`, `input_sha256`, `repository`, `blob`), and as your last step run `<FLOWS_ROOT>/bin/review record <TASK_ID> <JSON_PATH>` from <WORKTREE_ABS_PATH>; end with the handoff it prints. If it cannot run, return the saved JSON's path, your `<harness>:<session>`, and why.
 ```

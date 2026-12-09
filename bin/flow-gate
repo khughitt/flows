@@ -603,18 +603,9 @@ def current_fingerprint(repo: Path) -> str:
         raise GateError(str(e))
 
 
-def gate_opened(notes: list[dict]) -> int:
-    """Where the current gate's window opens: the note after the last well-formed gate."""
-    start = 0
-    for i, n in enumerate(notes):
-        if gate_state.parse_note(n["text"].strip()).kind == "gate":
-            start = i + 1
-    return start
-
-
 def complete_rounds(show: dict) -> list[int]:
     """The active impl rounds, each a complete typed record with its review note (design: R3-5)."""
-    active = rounds.active_impl_rounds(show, gate_opened(notes_of(show["task"])))
+    active = rounds.active_impl_rounds(show, rounds.gate_opened(notes_of(show["task"])))
     if not active:
         raise GateError("no impl round since the current gate opened; record the review with `review record` first")
     for n, evidence in sorted(active.items()):
@@ -626,8 +617,8 @@ def complete_rounds(show: dict) -> list[int]:
             if "marker" in evidence:
                 raise GateError(f"{where} has a round marker without its record: hand-made damage, "
                                 "since `review record` writes both in one attach")
-            raise GateError(f"Impl round {n} has a review note but no typed record. Running `review record` now "
-                            f"would create a later round and leave round {n} unresolved. "
+            raise GateError(f"Impl round {n} has a review note but no typed record. `review record` cannot "
+                            f"repair it and would leave round {n} unresolved. "
                             "See \"Note-only review rounds\" in `docs/flow-machine.md`.")
         if "note" not in evidence:
             raise GateError(f"{where} has a record without its review note: hand-made damage, "

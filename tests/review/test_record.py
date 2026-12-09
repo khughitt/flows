@@ -11,8 +11,8 @@ import time
 import pytest
 
 from review_fixtures import (
-    CODEX_THREAD, FLOW_STATE, REPO, ROUTES_FILE, ROUTES_TREE, SPEC, VERIFIED, attached, fake_relay, file_ref,
-    decide, decisions, executable, findings, pointer_of, ref_for, review_notes, session, submission, tree_of,
+    CODEX_THREAD, FLOW_STATE, REPO, ROUTES_FILE, ROUTES_PINNED, ROUTES_TREE, SPEC, VERIFIED, attached, fake_relay,
+    file_ref, decide, decisions, executable, findings, pointer_of, ref_for, review_notes, session, submission, tree_of,
     write_input,
 )
 from flows.review.contracts import validate_stored_review
@@ -97,6 +97,17 @@ def test_a_first_submission_against_a_changed_draft_is_never_recorded(scratch, p
     assert review_notes(scratch.show(checkout, task)) == []
 
 
+def test_a_commit_pinned_project_relative_path_gets_pin_guidance(scratch, project):
+    checkout, task, records = project["checkout"], project["task"], project["records"]
+    commit = scratch.git(records, "rev-parse", "HEAD")
+    ref = file_ref("docs/specs/design.md", SPEC, repo="records", commit=commit)
+    refused = scratch.review(checkout, "record", task, write_input(scratch, submission(task, "spec", ref)))
+    assert refused.returncode == 1
+    assert "never recorded" in refused.stderr and ROUTES_PINNED in refused.stderr
+    assert ROUTES_FILE not in refused.stderr and "begin with fixture/" in refused.stderr
+    assert review_notes(scratch.show(checkout, task)) == []
+
+
 def test_a_first_submission_against_a_moved_tree_is_never_recorded(scratch, project):
     checkout, task = project["checkout"], project["task"]
     path = write_input(scratch, submission(task, "impl", {"tree": tree_of(scratch, checkout)}))
@@ -104,6 +115,52 @@ def test_a_first_submission_against_a_moved_tree_is_never_recorded(scratch, proj
     refused = scratch.review(checkout, "record", task, path)
     assert refused.returncode == 1
     assert "never recorded" in refused.stderr and ROUTES_TREE in refused.stderr
+
+
+def test_an_impl_input_inside_the_covered_tree_is_refused(scratch, project):
+    """An unignored review JSON in the checkout moves the fingerprint it names (flows-912ec0)."""
+    checkout, task = project["checkout"], project["task"]
+    inside = checkout / "review.json"
+    inside.write_text(json.dumps(submission(task, "impl", {"tree": tree_of(scratch, checkout)})))
+    refused = scratch.review(checkout, "record", task, inside)
+    assert refused.returncode == 1
+    assert "inside the covered tree; write it outside the repository or on an ignored path" in refused.stderr
+    assert "never recorded" not in refused.stderr
+    assert review_notes(scratch.show(checkout, task)) == []
+
+
+def test_a_relayed_input_inside_the_checkout_binds_its_commit(scratch, project):
+    """A relayed submission names a historical commit, which its own location cannot move."""
+    checkout, task = project["checkout"], project["task"]
+    commit = scratch.git(checkout, "rev-parse", "HEAD")
+    reviewed = scratch.run(checkout, FLOW_STATE, "fingerprint", "--head").stdout.strip()
+    inside = checkout / "review.json"
+    inside.write_text(json.dumps(submission(task, "impl", {"commit": commit})))
+    result = scratch.review(checkout, "record", task, inside, "--relayed-from", RELAY_SOURCE)
+    assert result.returncode == 0, result.stderr
+    stored = json.loads(attached(scratch.show(checkout, task), "review-impl-1.json"))
+    assert stored["artifact"]["ref"] == {"tree": reviewed}
+
+
+def test_a_spec_input_inside_the_checkout_is_not_a_covered_tree_question(scratch, project):
+    checkout, task, spec = project["checkout"], project["task"], project["spec"]
+    inside = checkout / "review.json"
+    inside.write_text(json.dumps(submission(task, "spec", file_ref(spec, SPEC))))
+    result = scratch.review(checkout, "record", task, inside)
+    assert result.returncode == 0, result.stderr
+
+
+def test_an_impl_input_on_an_ignored_path_is_recorded(scratch, project):
+    checkout, task = project["checkout"], project["task"]
+    (checkout / ".gitignore").write_text("/.flow/\n")
+    scratch.commit(checkout)
+    (checkout / ".flow").mkdir()
+    tree = tree_of(scratch, checkout)
+    inside = checkout / ".flow" / "review.json"
+    inside.write_text(json.dumps(submission(task, "impl", {"tree": tree})))
+    result = scratch.review(checkout, "record", task, inside)
+    assert result.returncode == 0, result.stderr
+    assert tree_of(scratch, checkout) == tree
 
 
 def test_a_changed_submission_for_the_same_revision_and_session_names_the_first(scratch, project):
@@ -139,6 +196,64 @@ def test_fallback_and_self_records_share_the_reviewer_key(scratch, project, firs
     record = json.loads(attached(scratch.show(checkout, task), "review-spec-1.json"))
     assert record["reviewer"]["session"] == reviewer
 
+
+HAND_NOTE = "review: impl round 1 — verdict: accept; findings: none; reviewer: codex"
+
+
+@pytest.mark.parametrize("fallback", [True, False])
+def test_an_impl_record_over_a_note_only_round_is_refused(scratch, project, fallback):
+    """A hand-written note leaves round 1 note only; recording the same review must not take
+    round 2 and count it twice (flows-dcf203)."""
+    checkout, task = project["checkout"], project["task"]
+    scratch.tasks(checkout, "note", task, HAND_NOTE)
+    path = write_input(scratch, submission(task, "impl", {"tree": tree_of(scratch, checkout)}))
+    extra = ("--fallback-for", "claude-code:abc-1") if fallback else ()
+    refused = scratch.review(checkout, "record", task, path, *extra)
+    assert refused.returncode == 1, refused.stderr
+    assert f"impl round 1 on {task} is note only" in refused.stderr
+    assert "cannot tell whether this is the same review" in refused.stderr
+    assert "Nothing was reserved or written" in refused.stderr and "Note-only review rounds" in refused.stderr
+    show = scratch.show(checkout, task)
+    assert review_notes(show) == [HAND_NOTE]
+    assert not [item for item in show.get("files") or [] if "-impl-" in item["name"]]
+
+
+OVERRIDE = "arm: flow-default — override: the user accepted the hand-noted round 1"
+
+
+@pytest.mark.parametrize("override_after", [True, False])
+def test_the_recorded_override_lets_a_later_review_record(scratch, project, override_after):
+    """The documented recovery is the user's override; once it follows the note-only round, a
+    later review records as the next round instead of hitting the guard again."""
+    checkout, task = project["checkout"], project["task"]
+    if not override_after:
+        scratch.tasks(checkout, "note", task, OVERRIDE)
+    scratch.tasks(checkout, "note", task, HAND_NOTE)
+    if override_after:
+        scratch.tasks(checkout, "note", task, OVERRIDE)
+    path = write_input(scratch, submission(task, "impl", {"tree": tree_of(scratch, checkout)}))
+    result = scratch.review(checkout, "record", task, path)
+    if override_after:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.startswith(f"recorded {task} impl 2")
+    else:
+        assert result.returncode == 1 and "is note only" in result.stderr, result.stderr
+
+@pytest.mark.parametrize("history", ["earlier window", "pre-cutover verdict"])
+def test_a_note_only_round_outside_the_window_or_with_a_verdict_stays_recordable(scratch, project, history):
+    checkout, task = project["checkout"], project["task"]
+    scratch.tasks(checkout, "note", task, HAND_NOTE)
+    if history == "earlier window":
+        scratch.tasks(checkout, "note", task, "gate: implementing .worktrees/fixture")
+    else:
+        verdict = scratch.root / "hand" / "verdict-1.json"
+        verdict.parent.mkdir(exist_ok=True)
+        verdict.write_text("{}")
+        scratch.tasks(checkout, "attach", task, verdict)
+    path = write_input(scratch, submission(task, "impl", {"tree": tree_of(scratch, checkout)}))
+    result = scratch.review(checkout, "record", task, path)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith(f"recorded {task} impl 2")
 
 def test_fallback_credits_the_reviewer_harness_and_keeps_the_recorder(scratch, project):
     checkout, task, spec = project["checkout"], project["task"], project["spec"]

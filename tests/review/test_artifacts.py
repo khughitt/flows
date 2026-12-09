@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from flows.review import artifacts
-from flows.review.artifacts import BindingError, bind_live_file, bind_relayed, bind_revision
+from flows.review.artifacts import BindingError, bind_live_file, bind_relayed, bind_revision, refuse_input_in_tree
 
 
 pytestmark = pytest.mark.usefixtures("binding_environment")
@@ -52,6 +52,52 @@ def test_shared_records_pin_survives_deleted_file(scratch):
     ):
         with pytest.raises(BindingError):
             bind_revision(task, "spec", invalid, checkout)
+
+
+def test_an_unanswerable_ignore_check_refuses_rather_than_admits(scratch):
+    """A review input inside the checkout is admitted only when Git says it is ignored (flows-912ec0)."""
+    checkout, _ = scratch.project("alpha")
+    inside = file_at(checkout / "review.json")
+    (checkout / ".git" / "index").write_bytes(b"garbage\n")
+    with pytest.raises(BindingError, match="check-ignore"):
+        refuse_input_in_tree(inside, checkout)
+
+
+def test_an_in_tree_link_to_an_outside_input_is_refused(scratch):
+    """The link itself moves the fingerprint, wherever it points (flows-912ec0 review M1)."""
+    checkout, _ = scratch.project("alpha")
+    outside = file_at(scratch.root / "outside" / "review.json")
+    link = checkout / "review.json"
+    link.symlink_to(outside)
+    with pytest.raises(BindingError, match="inside the covered tree"):
+        refuse_input_in_tree(link, checkout)
+    refuse_input_in_tree(outside, checkout)
+
+
+def test_project_relative_paths_name_the_git_root_base(scratch):
+    """A path written from the project directory instead of the repository's Git root (flows-5d005d)."""
+    records = scratch.repository("records")
+    scratch.commit(records)
+    checkout, task = scratch.project("alpha", records=records)
+    file_at(records / "alpha" / "docs" / "spec.md")
+    revision = scratch.commit(records)
+    ref = {"path": "docs/spec.md", "sha256": SHA256}
+    base = f"relative path starts at the Git root {records.resolve()}, where this project's files begin with alpha/"
+    for attempt in (ref, {**ref, "commit": revision}):
+        with pytest.raises(BindingError) as refused:
+            bind_revision(task, "spec", attempt, checkout)
+        assert base in str(refused.value)
+    assert bind_revision(task, "spec", {**ref, "path": "alpha/docs/spec.md", "commit": revision}, checkout)
+
+
+def test_in_tree_relative_miss_adds_no_git_root_hint(scratch):
+    checkout, task = scratch.project("alpha")
+    revision = scratch.commit(checkout)
+    ref = {"path": "missing.md", "sha256": SHA256, "repo": str(checkout)}
+    for attempt in (ref, {**ref, "commit": revision}):
+        with pytest.raises(BindingError) as refused:
+            bind_revision(task, "spec", attempt, checkout)
+        assert "Git root" not in str(refused.value)
 
 
 def test_code_pin_uses_selected_checkout_and_live_uses_own_repository(scratch):
