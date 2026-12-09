@@ -490,6 +490,9 @@ def test_invalid_relay_admission_leaves_the_task_untouched(scratch, project, cas
     before = scratch.show(checkout, task)["task_revision"]
     result = scratch.review(call_checkout, "record", task, write_input(scratch, document), *args)
     assert result.returncode in (1, 2) and reason in result.stderr, result.stderr
+    if case in ("wrong-project", "missing-commit", "tree-object"):
+        assert "use the locally available reviewed commit in the active task checkout" in result.stderr
+        assert ROUTES_TREE not in result.stderr
     assert scratch.show(checkout, task)["task_revision"] == before
 
 
