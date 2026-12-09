@@ -340,6 +340,107 @@ EXAMPLE_RECEIPT = {
 }
 
 
+def _execution_receipt():
+    receipt = copy.deepcopy(EXAMPLE_RECEIPT)
+    target = "bin/flow-gate"
+    env = {
+        "PATH": "/bin", "HOME": "$HOME", "TMPDIR": "$TMP", "LC_ALL": "C", "TZ": "UTC",
+        "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPYCACHEPREFIX": "$BYTECODE",
+        "PYTHONPATH": "$COPY:$COPY/src", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+    }
+    launch = {
+        "cwd": "$COPY", "argv": ["/bin/just", *receipt["command"][1:]], "env": env,
+        "env_sha256": hashlib.sha256(json.dumps(
+            env, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest(),
+        "resolution": {"invocation": "/bin/just", "target": "/usr/bin/just",
+                       "sha256": "b" * 64, "origin": "external"},
+    }
+    outcomes = receipt["outcomes"]
+    phases = [
+        {"kind": "preparation", "subject": None, "start_s": 0, "remaining_s": 60,
+         "duration_s": 0.1, "stage": "complete", "result": "ready", "blocker": None,
+         "launch": None, "child": None},
+    ]
+    for i, (kind, subject, result, rc, elapsed) in enumerate([
+        ("baseline", None, "passed", 0, 0.2),
+        ("canary", target, "loaded", 1, 0.3),
+        ("mutant", outcomes[0]["id"], "killed", 1, 0.42),
+        ("mutant", outcomes[1]["id"], "equivalent_or_redundant", 0, 0.39),
+    ], 1):
+        phases.append({
+            "kind": kind, "subject": subject, "start_s": i, "remaining_s": 60 - i,
+            "duration_s": 0.5, "stage": "complete", "result": result, "blocker": None,
+            "launch": copy.deepcopy(launch), "child": {"start_s": i + 0.04, "duration_s": elapsed, "exit_code": rc},
+        })
+    receipt.update(schema=3, environment={"cwd": "."},
+                   canaries=[{"file": target, "result": "loaded", "exit_code": 1, "elapsed_s": 0.3}],
+                   execution={"runner": {"name": "flow-graph", "procedure": 1, "source_sha256": "a" * 64,
+                                         "python": {"implementation": "CPython", "version": "3.14.10",
+                                                    "executable": "/usr/bin/python3"}},
+                              "verified_tree": receipt["head_tree"], "registration": None,
+                              "budget_rule": "shared_monotonic_deadline", "phases": phases})
+    return receipt
+
+
+@pytest.mark.parametrize("case", ["success", "blocked", "empty", "before_selection"])
+def test_execution_receipt_accepts_observed_phases(case):
+    doc = _execution_receipt()
+    phases = doc["execution"]["phases"]
+    if case == "blocked":
+        phases[1].update(result="infra_error", stage="resolution", child=None)
+        phases[1]["launch"]["resolution"] = {"error": "missing program"}
+        del phases[2]
+        for row, outcome in zip(phases[2:], doc["outcomes"]):
+            row.update(result="blocked", stage="blocked", blocker="baseline", start_s=None,
+                       remaining_s=None, duration_s=0, launch=None, child=None)
+            outcome.update(result="infra_error", exit_code=127, elapsed_s=0)
+        doc.update(canaries=[], status="incomplete", disposition="deferred_with_reason: missing program")
+    if case in {"empty", "before_selection"}:
+        del phases[1:]
+        doc.update(canaries=[], chosen=[], outcomes=[])
+        if case == "empty":
+            digest = hashlib.sha256(b"[]").hexdigest()
+            doc["pool"].update(ordered_candidates=[], pool_sha256=digest)
+            doc["selection"].update(effective_k=0, seed=f"{doc['task']}:{doc['head_tree']}:{digest}")
+            doc["budget"]["effective_k"] = 0
+            doc["status"] = "not-applicable"
+        else:
+            doc.update(preparation_timeout="discovery", pool=None, selection=None,
+                       status="incomplete", disposition="deferred_with_reason: discovery expired")
+            doc["budget"]["effective_k"] = None
+            doc["execution"]["verified_tree"] = None
+            phases[0].update(duration_s=60, result="timeout", stage="discovery")
+    assert fg.check_stochastic_receipt(doc) == []
+
+
+@pytest.mark.parametrize("tamper", [
+    "env", "digest", "uv_settings", "chosen", "verified_tree", "runner", "order",
+    "remaining", "child_exit", "child_start", "missing_phase", "version", "missing_baseline",
+])
+def test_execution_receipt_rejects_inconsistent_observations(tamper):
+    doc = _execution_receipt()
+    execution = doc["execution"]
+    phases = execution["phases"]
+    launch = phases[1]["launch"]
+    changes = {
+        "env": lambda: launch["env"].update(SECRET="fake"),
+        "digest": lambda: launch.update(env_sha256="0" * 64),
+        "uv_settings": lambda: launch["env"].update(UV_CACHE_DIR="/warm"),
+        "chosen": lambda: doc["chosen"].reverse(),
+        "verified_tree": lambda: execution.update(verified_tree=None),
+        "runner": lambda: execution["runner"].update(source_sha256="no digest"),
+        "order": lambda: phases.reverse(),
+        "remaining": lambda: phases[1].update(remaining_s=60),
+        "child_exit": lambda: phases[3]["child"].update(exit_code=0),
+        "child_start": lambda: phases[1]["child"].update(start_s=3),
+        "missing_phase": lambda: phases.pop(),
+        "version": lambda: doc.update(schema=2),
+        "missing_baseline": lambda: phases.pop(1),
+    }
+    changes[tamper]()
+    assert fg.check_stochastic_receipt(doc)
+
+
 def test_stochastic_receipt_validates_worked_example_and_empty_pool(tmp_path):
     assert fg.check_stochastic_receipt(EXAMPLE_RECEIPT) == []
     p = tmp_path / "receipt.json"

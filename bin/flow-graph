@@ -48,6 +48,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT / "src"))
 
+from flows.probe_execution import check_execution  # noqa: E402
 from flows.commands import state as state_command  # noqa: E402
 from flows.flow_format import check as flow_check, directory as flow_directory  # noqa: E402
 from flows.flow_format import step_records  # noqa: E402
@@ -350,6 +351,9 @@ def check_stochastic_receipt(doc: dict, root: Path = ROOT) -> list[str]:
         disp = doc.get("disposition")
         if not (isinstance(disp, str) and re.match(r"^(retried_narrower|deferred_with_reason):\s*\S+", disp)):
             out.append("incomplete receipt requires disposition matching '^(retried_narrower|deferred_with_reason): .+'")
+
+    if doc["schema"] == 3:
+        out.extend(check_execution(doc))
 
     if "preparation_timeout" in doc:
         return out
