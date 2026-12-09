@@ -155,8 +155,8 @@ def hand_attach(scratch, project, name, content):
     scratch.tasks(project["checkout"], "attach", project["task"], path)
 
 
-NOTE_ONLY = ("Impl round {n} has a review note but no typed record. Running `review record` now would create a "
-             "later round and leave round {n} unresolved. See \"Note-only review rounds\" in `docs/flow-machine.md`.")
+NOTE_ONLY = ("Impl round {n} has a review note but no typed record. `review record` cannot repair it and would "
+             "leave round {n} unresolved. See \"Note-only review rounds\" in `docs/flow-machine.md`.")
 
 
 @pytest.mark.parametrize("n", [1, 2])

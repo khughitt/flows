@@ -786,13 +786,20 @@ round and judged against the parent's `plan base:` record (see State derivation)
 `flow-gate verdict note` requires every active impl round since the last gate note to
 have a complete typed record: `round-impl-<n>.json`, `review-impl-<n>.json` and its
 `review:` note. A `review: impl round <n>` note written by hand leaves round `<n>`
-`note only`, and the gate refuses it. Running `review record` afterwards does not repair
-it: the writer reserves round `<n+1>` and writes a second note, so round `<n>` stays
-unresolved and the review counts twice.
+`note only`, and the gate refuses it. The note names no tree or session, so `review
+record` (typed, `--fallback-for` or `--dispatch-key`) cannot tell whether a submission is
+that same review: recording it would reserve round `<n+1>` and write a second note,
+leaving round `<n>` unresolved and the review counted twice. While the highest impl round
+in that same window is note only, the writer therefore refuses an impl review, names
+round `<n>`, reserves and writes nothing, and points here. A note-only round in an
+earlier window, or one that carries a pre-cutover `verdict-<n>.json`, does not block a
+new record.
 
 To recover, keep the review and its findings on the task (the hand-written note, the
 review text, and the findings acted on), then ask the user for a task-specific flow
 override, recorded visibly on the task as `arm: <trial|flow-default> — override: <why>`.
+Once that override follows the note-only round's note, `review record` stops refusing,
+and a later review (a corrective re-review, say) records as round `<n+1>`.
 Neither of these replaces the override:
 
 - `gate: scoped — invalidated: <reason>` opens a new gate window, but on a planned task
