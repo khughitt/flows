@@ -1,7 +1,12 @@
 Watch each new test fail (RED) for the expected reason before the code
 (GREEN). Break the behaviour on the branch, never through a stash (that runs
-against the base), and keep the RED output. Code that reads a live store
-sweeps the real store; record the count. For planned parents and their children, read `nodes/planned.md`.
+against the base), and keep the RED output; note each targeted break (what
+you broke, the command, the failure) when it runs, since a reviewer judges
+only what the record shows. Code that reads a live store sweeps the real
+store; record the count. When the change leaves the store's parsing unchanged
+and a full sweep would be long, a sample serves: recent records plus every
+record shape the change reads; record its size and why it suffices. For
+planned parents and their children, read `nodes/planned.md`.
 
 Use the native reviewer by default. Band serves only an operator-designated
 attended occurrence, under `review dispatch` in `docs/flow-machine.md`; resolve
@@ -18,8 +23,10 @@ new round; finish an earlier-procedure window under that procedure.
 1. **Prepare.** Before dispatching the reviewer, run
    `git merge-base --is-ancestor <base> HEAD` against the base branch tip.
    If it has moved ahead, merge it into the task branch without rebasing.
-   Rerun the checks on the tree you will gate, settle every case
-   a test names, and sweep for any pattern you fixed in one place. For direct
+   Rerun the checks on the tree you will gate, make the final wording and
+   formatting pass, settle every case a test names, and sweep both the
+   change and its neighbours for any pattern you fixed in one place: each
+   left for the reviewer buys a round. For direct
    work, record 3–5 task-specific failure modes or boundary inputs in Review
    Focus before verification and pin a test to each.
 2. **Review.** Give the reviewer (prompt below) the `fingerprint` tree. It
@@ -136,5 +143,6 @@ Use the canary to establish that the check exercised the selected copy.
 You are performing a fresh-context independent code review for task <TASK_ID> in <WORKTREE_ABS_PATH> at covered tree `<TREE_F>`.
 Read the raw evidence: the spec/plan/brief, `git diff <BASE_SHA> <TREE_F> --` (a corrective re-review: `git diff <PREV_REVIEWED_TREE> <TREE_F> --`; never `<BASE_SHA>..HEAD`; in-tree, ignore the excluded tasks/, docs/specs/, docs/plans/), tests and receipts, not the implementer's summary.
 Confirm you have a shell, then execute as well as read: hand-trace the hardest assertions, run hostile and boundary inputs and the downstream consumer, try delete/rename/symlink cases where files or hooks are touched, and check every `Review Focus` item.
+Grade by the effect on the user: silence in the spec is not permission, and a defect the plan or spec mandates is still a finding. Name in `limits` any behaviour you declined to judge.
 Write your review as JSON outside the covered tree in the submitted shape of <FLOWS_ROOT>/flow/schemas/review-record.schema.json (`artifact` `{"kind": "impl", "ref": {"tree": "<TREE_F>"}}`; findings with severity critical|important|minor and kind defect|decision; `verdict`, `summary`, `prior` rechecks, `consequences`, `limits` naming what you did not run; omit `round`, `reviewer`, `recorded`, `input_sha256`, `repository`, `blob`), and as your last step run `<FLOWS_ROOT>/bin/review record <TASK_ID> <JSON_PATH>` from <WORKTREE_ABS_PATH>; end with the handoff it prints. If it cannot run, return the saved JSON's path, your `<harness>:<session>`, and why.
 ```

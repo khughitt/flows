@@ -261,6 +261,25 @@
         "revision": null,
         "reference": "nodes[id=planned] and outgoing edges"
       }
+    },
+    {
+      "prose_sha256": "d4e5d64c09450aa955df98ece596e433cccbe438f9619ae3483b6c2feaff364a",
+      "contract_sha256": "1335ba7f25db809724b76e4083dd670f812197f6d464e6ba3a3e03adf9afdf5c",
+      "inputs_sha256": "8ff71b3d8c3f31c3e5ccfa8624763a356869dce3ae1ab63106825d9684e7e72f",
+      "prose_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "skills/flow/nodes/planned.md",
+        "revision": null,
+        "reference": "node planned fragment"
+      },
+      "contract_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "skills/flow/flow.json",
+        "revision": null,
+        "reference": "nodes[id=planned] and outgoing edges"
+      }
     }
   ],
   "events": [

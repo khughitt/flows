@@ -41,7 +41,9 @@ if it has, merge it in (not a rebase) and verify again (global Decisions).
 Any brief that hands work to an implementer (a child's scope brief, a subagent
 dispatch) carries the contract the piece must satisfy, or its path, and a
 one-line why for each detail that looks removable: an implementer who does not
-know why a detail exists simplifies it away.
+know why a detail exists simplifies it away. Fold the deferred minors that fall
+in the next child's footprint into its brief, each with its own RED test; that
+child becomes their owner.
 
 ### Children's verified gate
 
@@ -121,6 +123,20 @@ record its command and test count.
 For supported work and retained trial units using subagents, send the review
 report back to the implementer for corrective rounds 1–3. In rounds 4–5,
 dispatch a fresh implementer on a more capable model tier.
+
+**Dispatching implementers.** Set the implementer's model for the child's
+complexity: a mechanical child need not inherit the session's top model. Give
+each dispatch its brief, the rulings and the current tree, never earlier
+children's transcripts, and have long output (logs, full test runs) written to
+a `<slug>-report.md` outside the worktree, returning its path, so neither the
+implementer's context nor yours grows with each child.
+
+**Inline execution.** When the person chose inline, the controller runs each
+child itself in the parent's worktree, in plan order: `tasks -C
+.worktrees/<parent-id> start <child>`, its implementing gate, RED → GREEN from
+its brief, its verified gate (early: `--defer-review`; supported: its own fresh
+review), and its closing sequence, then the next child. The stops above apply
+unchanged.
 
 ### Implementer Subagent Prompt
 

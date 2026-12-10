@@ -48,7 +48,12 @@ leaves the child on its ordinary review route.
   origin playback note separating the user's words from agent proposals. Ask
   only unresolved user decisions (taste, scope, priority, spend, external
   action); settle bounded technical choices with a stated recommendation and
-  a one-clause reason.
+  a one-clause reason. When the choice among approaches is the person's, ask
+  it before drafting rather than at the gate.
+- **Probe before designing:** When the design rests on an assumption that is
+  cheap to test (how a harness, store or tool behaves), probe it first and
+  cite the result in the spec. Keep probe code in scratch outside the task
+  worktree; it never lands on the branch or counts as implementation.
 - **Spec authoring and Builder Check:** Write a proportional spec at
   `docs/specs/YYYY-MM-DD-<topic>-design.md` (in the profile's destination)
   covering intent/evidence, goals/non-goals/anti-goals, 2–3 approaches with
@@ -60,7 +65,9 @@ leaves the child on its ordinary review route.
   `review: spec round 1` note (so the first human decision via `flow-gate
   take` writes `round: spec 2`); read it with `review show <id> --kind spec`.
   If it could not record, record its JSON yourself with `--fallback-for
-  <harness>:<session>` before acting on it.
+  <harness>:<session>` before acting on it. Settle its `user` questions with
+  the person before posting the gate, then freeze the revised spec; a
+  material revision gets a fresh Builder Check round.
 - **Residual scope:** When a spec or plan amendment splits or narrows approved
   scope, include a Residual Scope Accounting table (`delivered_here`,
   `transferred_to_open_task`, `deferred_by_ruling`, `dropped_by_user`).

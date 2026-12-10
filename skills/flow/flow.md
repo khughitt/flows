@@ -40,7 +40,8 @@ them by that path (`bin/flow-state` in `flows`): nothing puts them on PATH.
    rest: park and turn-end reports (Decisions, Common decisions), background
    work and `host-load` (Processes), repointed host pointers (Git), retained
    items (supported-workflow.md, Retained items and plan workspaces).
-6. **Retro before done.** `tasks note <id> "retro: [<step>] …"`: which pattern
+6. **Retro before done.** `tasks note <id> "retro: [<step>] …"`, `<step>` the
+   state the lesson belongs to (`scoped` … `verified`): which pattern
    helped or hurt and its observable effect. A tooling lesson is also
    feedback (global Feedback); put its id in the retro. Reviews of a spec,
    plan or implementation are `review:` rounds, follow-ups to closed work
