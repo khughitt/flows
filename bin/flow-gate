@@ -19,8 +19,9 @@ Outcome words take prints first: accepted, changes-requested, declined, stale, w
 
 Executables: `tasks` and `relay` on PATH, or FLOW_GATE_TASKS and FLOW_GATE_RELAY. The asker's
 relay agent id is FLOW_GATE_AGENT, else claude-code:<CLAUDE_CODE_SESSION_ID>, else
-codex:<CODEX_THREAD_ID>; it must be <claude-code|codex|opencode>:<id>, the identities relay
-accepts, and `ask` fails naming the variable when none is available. `--defer-review` asks
+codex:<CODEX_THREAD_ID>, else agy:<ANTIGRAVITY_CONVERSATION_ID>. It must be
+<claude-code|codex|opencode|agy|pi>:<id>, the agent parties relay accepts for detached questions.
+`ask` fails naming FLOW_GATE_AGENT when no identity is available. `--defer-review` asks
 `trial-arm protect` (the sibling bin/trial-arm, or FLOW_GATE_TRIAL_ARM) whether the task is a
 trial unit.
 Reviews are recorded with `review record` and dispositioned with `review decide` (bin/review).
@@ -149,7 +150,13 @@ def blob(repo: Path, rel: str) -> str:
     return r.stdout.strip()
 
 
-AGENT_RE = re.compile(r"^(claude-code|codex|opencode):\S+$")   # relay's Harness enum
+# Keep the harnesses aligned with relay's detached question agent parties.
+AGENT_HARNESSES = "claude-code|codex|opencode|agy|pi"
+AGENT_RE = re.compile(rf"^({AGENT_HARNESSES}):\S+$")
+AGENT_HINT = (
+    f"set FLOW_GATE_AGENT to <{AGENT_HARNESSES}>:<id> "
+    "(CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID or ANTIGRAVITY_CONVERSATION_ID can supply it)"
+)
 
 
 def agent_id() -> str:
@@ -160,11 +167,12 @@ def agent_id() -> str:
         candidate = f"claude-code:{os.environ['CLAUDE_CODE_SESSION_ID']}"
     if not candidate and os.environ.get("CODEX_THREAD_ID"):
         candidate = f"codex:{os.environ['CODEX_THREAD_ID']}"
+    if not candidate and os.environ.get("ANTIGRAVITY_CONVERSATION_ID"):
+        candidate = f"agy:{os.environ['ANTIGRAVITY_CONVERSATION_ID']}"
     if not candidate:
-        raise GateError("no session identity: set FLOW_GATE_AGENT to <claude-code|codex|opencode>:<id> "
-                        "(CLAUDE_CODE_SESSION_ID and CODEX_THREAD_ID supply it in those harnesses)")
-    if not AGENT_RE.match(candidate):
-        raise GateError(f"identity {candidate!r} is not one relay accepts: <claude-code|codex|opencode>:<id>")
+        raise GateError(f"no session identity: {AGENT_HINT}")
+    if not AGENT_RE.fullmatch(candidate):
+        raise GateError(f"identity {candidate!r} is not one relay accepts: {AGENT_HINT}")
     return candidate
 
 
