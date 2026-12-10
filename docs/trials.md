@@ -282,9 +282,13 @@ No environment variable or CLI option replaces or activates it. Private registra
 references the exact code commit/path/file digest; it does not duplicate the salt.
 `tasks where` locates private records for internal operators.
 
-If `review-effort` cannot read or record task history, its stderr identifies the
-failed `tasks` operation and gives an inspection hint. For a failed `tasks note`,
-inspect the task before retrying because the assignment may already be recorded.
+Informational Tasks warnings, including open decisions that hold scoping, go to
+stderr while the assignment continues. Warnings that Tasks left a write
+uncommitted (`commit_failed:`, `commit_deferred:`, or `commit_unavailable:`) make
+the command exit 2. If `review-effort` cannot read or record task history, stderr
+identifies the failed operation and gives an inspection hint. For a failed
+`tasks note`, inspect the task before retrying because the assignment may already
+be recorded.
 
 The read-only `bin/review-effort protect <task-id>` command checks whether Band must
 preserve the ordinary review route. It uses activation, original project membership

@@ -224,7 +224,7 @@ def test_helper_is_runnable():
 @pytest.mark.parametrize('payload,rc,expected', [
     ({'error': {'kind': 'task_not_found', 'detail': 'missing'}}, 1, 1),
     ({'error': {'kind': 'claimed', 'detail': 'held'}}, 1, 2),
-    ({'task': {}, 'warnings': ['commit_failed']}, 0, 2),
+    ({'task': {}, 'warnings': ['commit_failed: fixture Git error']}, 0, 2),
 ])
 def test_real_tasks_adapter_error_envelopes(mod, capsys, monkeypatch, payload, rc, expected, channel):
     from types import SimpleNamespace
@@ -242,30 +242,36 @@ def test_real_tasks_adapter_error_envelopes(mod, capsys, monkeypatch, payload, r
     assert capsys.readouterr().out == ''
 
 
-@pytest.mark.parametrize('operation,failure,diagnostic', [
-    ('resolve', FileNotFoundError('tasks executable missing'), 'could not launch'),
-    ('show', TimeoutError(), 'timed out'),
-    ('show', 'not JSON', 'invalid JSON'),
+SCOPE_HOLD = 'demo-000001 stays held from scope by open decision(s): 3d39dba5-7098-446d-b42a-1f32aeb27c17'
+
+
+@pytest.mark.parametrize('operation,response,diagnostic,exit_code', [
+    ('resolve', FileNotFoundError('tasks executable missing'), 'could not launch', 2),
+    ('show', TimeoutError(), 'timed out', 2),
+    ('show', 'not JSON', 'invalid JSON', 2),
     ('note', {'error': {'kind': 'claimed', 'detail': 'held by another session'}},
-     'claimed: held by another session'),
-    ('note', {'warnings': ['commit_failed']}, 'commit_failed'),
+     'claimed: held by another session', 2),
+    ('note', {'warnings': ['commit_failed: hook rejected the commit']}, 'commit_failed:', 2),
+    ('note', {'warnings': [SCOPE_HOLD, 'commit_deferred: staged changes']}, 'commit_deferred:', 2),
+    ('note', {'warnings': ['commit_unavailable: missing Git']}, 'commit_unavailable:', 2),
+    ('note', {'warnings': [SCOPE_HOLD]}, SCOPE_HOLD, 0),
 ])
-def test_tasks_failure_diagnostic(mod, capsys, monkeypatch, operation, failure, diagnostic):
+def test_tasks_adapter_diagnostics(mod, capsys, monkeypatch, operation, response, diagnostic, exit_code):
     from subprocess import TimeoutExpired
     from types import SimpleNamespace
 
     def run(argv, **kwargs):
         command, target = argv[1:3]
         if command == operation:
-            if isinstance(failure, TimeoutError):
+            if isinstance(response, TimeoutError):
                 raise TimeoutExpired(argv, kwargs['timeout'])
-            if isinstance(failure, OSError):
-                raise failure
-            if isinstance(failure, str):
-                return SimpleNamespace(returncode=0, stdout=failure)
-            if 'error' in failure:
-                return SimpleNamespace(returncode=1, stdout='', stderr=json.dumps(failure))
-            return SimpleNamespace(returncode=0, stdout=json.dumps(failure))
+            if isinstance(response, OSError):
+                raise response
+            if isinstance(response, str):
+                return SimpleNamespace(returncode=0, stdout=response)
+            if 'error' in response:
+                return SimpleNamespace(returncode=1, stdout='', stderr=json.dumps(response))
+            return SimpleNamespace(returncode=0, stdout=json.dumps(response))
         if command == 'resolve':
             return SimpleNamespace(returncode=0, stdout=json.dumps({'results': [
                 {'input': target, 'status': 'resolved',
@@ -277,11 +283,17 @@ def test_tasks_failure_diagnostic(mod, capsys, monkeypatch, operation, failure, 
         }))
 
     monkeypatch.setattr(mod.subprocess, 'run', run)
-    assert mod.main(ARGS, policy=POLICY, now=NOW) == 2
+    assert mod.main(ARGS, policy=POLICY, now=NOW) == exit_code
     output = capsys.readouterr()
-    assert output.out == ''
     assert f'tasks {operation}' in output.err
     assert diagnostic in output.err
+    if exit_code == 0:
+        assert json.loads(output.out) == dict(status='assigned', policy='test-policy',
+                                             unit='demo-000001', assigned='medium',
+                                             recorded=True, reason=None)
+        assert 'before retrying' not in output.err
+        return
+    assert output.out == ''
     if operation == 'note':
         assert 'tasks show demo-000001' in output.err
         assert 'before retrying' in output.err
