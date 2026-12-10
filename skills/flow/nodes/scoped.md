@@ -116,8 +116,9 @@ registered flows checkout for the command and receipt checks.
    task and children. A later record change can alter the result. Use a
    checkout-relative path or an absolute path for detached records. Keep the file and path accessible through take. If session
    identity is missing, set `FLOW_GATE_AGENT` to the current
-   `<claude-code|codex|opencode>:<id>`. If Relay is unavailable, park for the
-   environment repair. The gate advances through an accepted answer taken by
+   `<claude-code|codex|opencode|agy|pi>:<id>`. Antigravity supplies its session
+   ID through `ANTIGRAVITY_CONVERSATION_ID`. If Relay is unavailable, park for
+   the environment repair. The gate advances through an accepted answer taken by
    the tool.
 2. Keep the question id and checkout printed by `ask`. Read the full artifact
    blob at `question.body.artifact.revision` in `relay inbox show <qid> --json`.

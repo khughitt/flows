@@ -502,6 +502,27 @@ def test_ask_refuses_an_unknown_gate(repo, fake_bin):
     assert code == 2
 
 
+@pytest.mark.parametrize(
+    ("override", "codex", "expected"),
+    [
+        (None, None, "agy:antigravity-session"),
+        ("agy:explicit-session", None, "agy:explicit-session"),
+        ("pi:explicit-session", None, "pi:explicit-session"),
+        (None, "codex-session", "codex:codex-session"),
+    ],
+)
+def test_agent_id_with_antigravity_environment(monkeypatch, override, codex, expected):
+    monkeypatch.delenv("FLOW_GATE_AGENT", raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "antigravity-session")
+    if override is not None:
+        monkeypatch.setenv("FLOW_GATE_AGENT", override)
+    if codex is not None:
+        monkeypatch.setenv("CODEX_THREAD_ID", codex)
+    assert fg.agent_id() == expected
+
+
 def test_ask_refuses_an_identity_relay_would_reject(repo, fake_bin, state, monkeypatch):
     monkeypatch.setenv("FLOW_GATE_AGENT", "test:session-1")
     code, out, err = run_gate("ask", "fl-000001", "designed", "--artifact", "docs/specs/x.md")
@@ -509,6 +530,7 @@ def test_ask_refuses_an_identity_relay_would_reject(repo, fake_bin, state, monke
     monkeypatch.delenv("FLOW_GATE_AGENT")
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_CONVERSATION_ID", raising=False)
     code, out, err = run_gate("ask", "fl-000001", "designed", "--artifact", "docs/specs/x.md")
     assert code == 1 and "FLOW_GATE_AGENT" in err
 

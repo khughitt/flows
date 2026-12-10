@@ -587,7 +587,10 @@ question kind. Every listed property is required; nested objects also reject ext
    success prints the canonical task ID, gate, blob and predicted state without
    contacting Relay or reserving a round. Normal success posts a detached
    question and prints its ID and checkout. Keep the file accessible through
-   take. Runtime agent identities support claude-code, codex and opencode.
+   take. Detached questions accept `claude-code`, `codex`, `opencode`, `agy`
+   and `pi` agent identities. Set `FLOW_GATE_AGENT` to override detection, which
+   checks `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID` and
+   `ANTIGRAVITY_CONVERSATION_ID` in that order.
 2. Human chooses accept/request-changes and may supply a reason. Relay's answer
    carries body.surface, outcome, artifactRevision and values. A decision uses
    values.decision.optionIds; values.reason must be a text item even when empty.
