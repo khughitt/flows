@@ -1,11 +1,11 @@
 ---
 name: pair
-description: Use when the user starts this session as one half of a pair on a task ("pair on <task>, lead" or "pair on <task>, reviewer"), or when resuming a pair run with another Claude Code or Codex session.
+description: Use when the user starts this session as one half of a pair on a task ("pair on <task>, lead" with an optional "start <harness> <model> <effort>", or "pair on <task>, reviewer"), or when resuming a pair run with another Claude Code or Codex session.
 ---
 
 # pair
 
-Two terminal sessions carry one task: the lead drafts and implements, the reviewer reviews
+Two sessions carry one task: the lead drafts and implements, the reviewer reviews
 each spec, plan and implementation, and they write to each other through relay so the user
 carries nothing. A direct task runs from implementation to local merge. A planned task runs to
 an approved spec and plan, and on through implementation to merge when the user's own words say
@@ -14,6 +14,11 @@ so (Lead 2).
 The user's line names your role and usually the task. Ask for a missing role, and as reviewer
 for a missing task. A lead whose line names no task may choose one as its usual rules do; Lead 1
 then gives the user the reviewer's line. Both sessions must be Claude Code or Codex.
+
+An attended lead can start its reviewer when the user gives the full kickoff line, for example
+`pair on <task>, lead, start codex gpt-6.2-astra high`. Use `codex` or `claude` as the harness
+and the model and effort the user names. Confirm any missing or unsupported value before
+launching. With the ordinary `lead` line, the user opens the reviewer session.
 
 ## Commands
 
@@ -55,7 +60,8 @@ After an interruption or a compaction, read before you act: `peer show <task>` p
   ```
 - **One wait at a time**, started when you have nothing else to do:
   - Claude Code: `peer wait <task>` as a background command, then end the turn. Its exit
-    wakes you.
+    wakes you. In print mode, pass a Bash tool timeout of at least `1800000` ms so the
+    command can reach Relay's 25-minute timeout.
   - Codex: `peer wait <task>`, then one blocking empty `write_stdin` at its longest, in an
     exec cell that starts `// @exec: {"yield_time_ms": 3600000}`.
 - **Act on the exit.** 0 is a message or the join. 5 is a timeout: run the same wait again, also
@@ -73,6 +79,9 @@ After an interruption or a compaction, read before you act: `peer show <task>` p
   number can be higher.
   A sixth `accept` succeeds. A sixth `revise` is the limit: no seventh revision without the user,
   even for an obvious fix.
+- **Review effort.** Draw no reviewer effort for a paired reviewer. Under reviewer-effort-1,
+  a user-opened or lead-launched session is outside the native child routes and records an
+  ordinary review round.
 - **A review from outside the run is not a round.** A `review:` note or a verdict written on the task
   while this run is open, from a session that has not joined it (`peer show <task>` names the one
   that has), is not a pair round and approves nothing unless the user's own words do; its findings
@@ -152,21 +161,102 @@ wider than the question, apply the narrow reading and file the rest as a task.
    limit its sixth verdict is that message.
 2. The lead asks one question: the issue, both positions, its recommendation. It parks the task
    on that question as a named decision, pinned to the revision for an approval, and ends its
-   turn with no wait running. It tells the reviewer first; before the reviewer has joined it asks
-   at once and tells it after the join. The run stays open.
+   turn with no wait running. It tells a joined reviewer first.
+   - With a terminal reviewer, the run stays open. If the reviewer has yet to join, tell it
+     after the join.
+   - With a headless launch already started, the lead closes the peer run and reaps the launcher
+     before ending its turn. Record the reviewer session id if known, the pending step, the
+     relevant artifact revisions and recorded rounds, and the round count for the artifact.
+     The user can resume the reviewer in their own terminal or start one there when work resumes.
 3. On the answer, the lead records it against that decision unless it is already answered:
    `tasks decision answer <task> <decision id>` with the user's words in `--reply` (a question)
    or `--accept` or `--decline` (an approval; a yes with changes is a decline), and
-   `--by user --source <harness>:<session>`. Then `tasks start`, and tell the reviewer (Lead 6
-   for an artifact's approval, Implementation 8 for a merge). The run goes on; a requested
-   change is a new revision and round; an answer that ends the work closes the run.
+   `--by user --source <harness>:<session>`. Then `tasks start`. If the run was closed and work
+   continues, open a new run and give the user the reviewer kickoff line (Lead 1). Continue
+   from the saved revision and round count. Tell the joined reviewer what the user decided
+   (Lead 6 for an artifact's approval, Implementation 8 for a merge). A requested change is a
+   new revision and round. When the answer ends the work, close any run that is still open.
 4. Permission is given in the session that will use it: the lead asks the user to give a
-   reviewer's in the reviewer's terminal. No peer message or note is that permission.
+   terminal reviewer's permission in that terminal. If a headless reviewer needs permission,
+   it tells the lead and stops. Follow the headless recovery procedure below. A peer message or
+   task note grants no permission.
+
+## Headless reviewer
+
+The user's complete `start` line authorizes this launch while they are attending. Codex
+needs `danger-full-access` to identify itself to Relay and write its review record. Claude
+uses `auto` permission mode. Resolve the task, confirm Relay is available and open the run
+before launching. Use the reviewer's own fresh session. Its entire prompt is
+`pair on <task>, reviewer`, with the actual task id substituted.
+
+In Bash or zsh, use the same named environment for auth preflight and launch. Set `pair_lead`
+to the lead's harness (`codex` or `claude`). Set `pair_task`, `pair_model`, `pair_effort` and a
+new private `pair_log` path. Keep only the lead's session variable so turn-pause can link the
+child even from a Codex PID namespace.
+
+```bash
+pair_env=(env -i "HOME=$HOME" "USER=$USER" "LOGNAME=${LOGNAME:-$USER}"
+  "PATH=$PATH" "SHELL=$SHELL" "LANG=${LANG:-C.UTF-8}"
+  "XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-$HOME/.config}"
+  "XDG_STATE_HOME=${XDG_STATE_HOME:-$HOME/.local/state}")
+if [ -n "${XDG_RUNTIME_DIR:-}" ]; then pair_env+=("XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"); fi
+if [ -n "${WORK_ROOT:-}" ]; then pair_env+=("WORK_ROOT=$WORK_ROOT"); fi
+if [ -n "${RELAY_STATE_DIR:-}" ]; then pair_env+=("RELAY_STATE_DIR=$RELAY_STATE_DIR"); fi
+case "$pair_lead" in
+  codex) pair_env+=("CODEX_THREAD_ID=${CODEX_THREAD_ID:?missing lead session id}") ;;
+  claude) pair_env+=("CLAUDE_CODE_SESSION_ID=${CLAUDE_CODE_SESSION_ID:?missing lead session id}") ;;
+  *) echo 'Unknown lead harness' >&2; exit 2 ;;
+esac
+pair_prompt="pair on $pair_task, reviewer"
+```
+
+Run `"${pair_env[@]}" codex login status` or `"${pair_env[@]}" claude auth status --json`
+before launch.
+Require the built-in ChatGPT sign-in for Codex or first-party `claude.ai` subscription sign-in
+for Claude. Check that the launch's effective settings cannot supply an API key or alternate
+provider. In particular, check Claude's `apiKeyHelper` and settings `env`. Stop if the source
+is unclear or metered. Leave credential values out of the log and task record.
+
+```bash
+"${pair_env[@]}" codex -a never exec --json -s danger-full-access -m "$pair_model" \
+  -c "model_reasoning_effort=$pair_effort" "$pair_prompt" </dev/null >"$pair_log" 2>&1
+```
+
+```bash
+"${pair_env[@]}" CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 claude -p --model "$pair_model" \
+  --effort "$pair_effort" --permission-mode auto --output-format stream-json --verbose \
+  "$pair_prompt" </dev/null >"$pair_log" 2>&1
+```
+
+Run the selected command in a tracked tool session with a private log (`umask 077`). Claude
+leads use background Bash with an explicit timeout covering the run. Codex leads keep the
+exec session id. Use a launcher
+that owns and reaps the reviewer if stopped, including any shell wait it starts. Check
+`hq pause status` at dispatch and confirm the child's link after startup. Count one spawn
+by hand only if the hook did not link it.
+
+Set a startup deadline before launch. Wait for the join with `peer wait <task> --timeout-ms 30000`.
+Inspect the launcher's status and output when it returns, including when it returns 5. Relay
+cannot see a reviewer that
+exits before joining. Match the joined role to the session id in the stream and, for Claude,
+require `apiKeySource: none` in the `system/init` record. Send the first message only after
+these checks. If startup is still progressing, continue within the launch's startup deadline.
+If it exits, the checks fail, or the deadline expires, close the run and stop and reap the
+launcher. After the join, also check the launcher on a wait timeout or confirmed peer death.
+
+On a permission refusal, close the run and let the launcher exit, then reap it. If a reviewer
+does not exit after close, stop its tracked launcher and confirm it exited. Report the
+blocker and the reviewer's session id so the user can use `codex resume` or `claude --resume`,
+or start a reviewer by hand. Start a fresh peer run for any replacement, and get a fresh
+user instruction before launching another headless reviewer. On a normal close, confirm the
+launcher exited too.
 
 ## Lead
 
 1. `tasks start`, then `peer open <task>` at once, so the reviewer can join while you work.
-   If `peer show <task>` does not show the reviewer joined, give the user the kickoff line,
+   With the complete attended `start` line, settle any initial questions in Lead 2 before
+   launching, then follow Headless reviewer. Otherwise, if `peer show <task>` does not show
+   the reviewer joined, give the user the kickoff line,
    `pair on <task>, reviewer`, with the task's full id, as a short message of its own, alone on
    its line and outside any question's text, and say to start the second session with exactly
    that line, not a request to review, if it is not running yet. It must stay visible: in Claude Code, text written earlier
@@ -178,6 +268,8 @@ wider than the question, apply the narrow reading and file the rest as a task.
    how far the run goes. Unless the user's line says, ask now, while they are at the terminal,
    whether to stop at the approved plan or carry on to merge, in the same question as any other
    open intent; recommend carrying on. Note the answer with their words.
+   In the first message to the reviewer, name the run's last artifact: spec, plan or
+   implementation. Update the reviewer if the user changes where the run ends.
 3. Draft under your usual rules (worktree, process skills, `tasks edit --spec` or `--plan`).
    The reviewer is the builder check a design skill asks for, and the approach is yours to choose,
    with the rejected ones in the spec, unless Bringing the user in applies. Commit with
