@@ -127,9 +127,13 @@ class _Tasks:
             raise EffortError(f'{command} exited {result.returncode} without an error envelope; {hint}')
         if not isinstance(data, dict):
             raise EffortError(f'{command}: expected a JSON object; {hint}')
-        if data.get('warnings'):
-            # A write can succeed locally while its required commit failed.
-            raise EffortError(f"{command}: returned warnings {data['warnings']}; {hint}")
+        warnings = data.get('warnings') or []
+        # Tasks can write the note locally and leave it uncommitted.
+        if any(warning.startswith(('commit_failed:', 'commit_deferred:', 'commit_unavailable:'))
+               for warning in warnings):
+            raise EffortError(f'{command}: returned warnings {warnings}; {hint}')
+        for warning in warnings:
+            print(f'review-effort: {command}: {warning}', file=sys.stderr)
         return data
 
     def resolve(self, ids):
