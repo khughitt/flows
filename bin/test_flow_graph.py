@@ -1849,6 +1849,87 @@ def test_run_probe_canary_timeout_times_out_its_candidates(tmp_path):
     assert doc["status"] == "incomplete"
 
 
+def _three_guard_repo(tmp_path):
+    repo = tmp_path / "repo"
+    env = _init_isolated_git_repo(repo, tmp_path)
+    mod = repo / "m.py"
+    mod.write_text("def f(x):\n    return 0\n")
+    _git_out(["add", "-A"], repo, env)
+    _git_out(["commit", "-qm", "base"], repo, env)
+    base = _git_out(["rev-parse", "HEAD"], repo, env)
+    mod.write_text("def f(x):\n    if x == 1:\n        return 1\n    if x == 2:\n        return 2\n"
+                   "    if x == 3:\n        return 3\n    return 0\n")
+    _git_out(["add", "-A"], repo, env)
+    _git_out(["commit", "-qm", "guards"], repo, env)
+    return repo, env, base, _git_out(["write-tree"], repo, env)
+
+
+def test_run_probe_counts_a_wrapper_exit_124_as_infra_not_a_kill(tmp_path, monkeypatch):
+    repo, env, base, tree = _three_guard_repo(tmp_path)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    # The first mutant's check returns 124 at once, as GNU timeout does when a wrapper's
+    # own deadline expires; later mutants fail an ordinary assertion and exit 1.
+    marker = tmp_path / "wrapper-expired"
+    check = (f"import pathlib, sys, m\n"
+             f"if (m.f(1), m.f(2), m.f(3)) != (1, 2, 3):\n"
+             f"    marker = pathlib.Path({str(marker)!r})\n"
+             f"    if not marker.exists():\n"
+             f"        marker.write_text('1')\n"
+             f"        sys.exit(124)\n"
+             f"    sys.exit(1)\n")
+    receipt = fg.run_probe(task="flows-7913c8", base_commit=base, head_tree=tree, files=["m.py"],
+                           command=[sys.executable, "-c", check], root=repo, max_seconds=30,
+                           diff_scope=False)
+    mutants = [p for p in receipt["execution"]["phases"] if p["kind"] == "mutant"]
+    assert [(p["result"], p["child"]["exit_code"]) for p in mutants] == [
+        ("infra_error", 124), ("killed", 1), ("killed", 1)]
+    first, *later = receipt["outcomes"]
+    assert (first["result"], first["exit_code"]) == ("infra_error", 124)
+    assert "exited 124" in first["rationale"] and "wrapper" in first["rationale"]
+    assert [(o["result"], o["exit_code"]) for o in later] == [("killed", 1), ("killed", 1)]
+    # A wrapper's 124 is not the probe deadline: no phase timed out or was blocked by it.
+    assert all(p["blocker"] is None and p["result"] != "timeout" for p in receipt["execution"]["phases"])
+    assert receipt["status"] == "incomplete"
+    assert any("incomplete receipt requires disposition" in p for p in fg.check_stochastic_receipt(receipt))
+    receipt["disposition"] = "retried_narrower: wrapper timeout raised above the check's run"
+    assert fg.check_stochastic_receipt(receipt) == []
+
+
+def test_run_probe_canary_exit_124_leaves_its_file_unjudged(tmp_path, monkeypatch):
+    repo, env, base, tree = _two_file_guard_repo(tmp_path)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    check = "import sys\ntry:\n    import a\nexcept RuntimeError:\n    sys.exit(124)\nassert a.f(1) == 1\n"
+    receipt = fg.run_probe(task="flows-7913c8", base_commit=base, head_tree=tree, files=["a.py"],
+                           command=[sys.executable, "-c", check], root=repo, max_seconds=30,
+                           diff_scope=False)
+    assert [(c["file"], c["result"], c["exit_code"]) for c in receipt["canaries"]] == [
+        ("a.py", "infra_error", 124)]
+    [outcome] = receipt["outcomes"]
+    assert (outcome["result"], outcome["exit_code"]) == ("infra_error", 124)
+    assert "exited 124" in outcome["rationale"] and "wrapper" in outcome["rationale"]
+    assert receipt["status"] == "incomplete"
+    receipt["disposition"] = "deferred_with_reason: wrapper deadline expired during the canary"
+    assert fg.check_stochastic_receipt(receipt) == []
+
+
+def test_run_probe_baseline_exit_124_names_the_wrapper(tmp_path, monkeypatch):
+    repo, env, base, tree = _two_file_guard_repo(tmp_path)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    receipt = fg.run_probe(task="flows-7913c8", base_commit=base, head_tree=tree, files=["a.py"],
+                           command=[sys.executable, "-c", "raise SystemExit(124)"], root=repo,
+                           max_seconds=30, diff_scope=False)
+    baseline = receipt["execution"]["phases"][1]
+    assert (baseline["kind"], baseline["result"], baseline["child"]["exit_code"]) == ("baseline", "infra_error", 124)
+    [outcome] = receipt["outcomes"]
+    assert (outcome["result"], outcome["exit_code"]) == ("infra_error", 124)
+    assert outcome["rationale"].startswith("Unmutated baseline check exited 124") and "wrapper" in outcome["rationale"]
+    receipt["disposition"] = "deferred_with_reason: wrapper deadline expired during the baseline"
+    assert fg.check_stochastic_receipt(receipt) == []
+
+
 def test_canary_loads_before_any_statement_and_keeps_the_shebang(tmp_path):
     script = tmp_path / "tool"
     original = (b"#!/usr/bin/env python3\n# -*- coding: utf-8 -*-\n\"\"\"Doc.\"\"\"\nimport sys\n"

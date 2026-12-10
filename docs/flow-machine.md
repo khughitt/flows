@@ -204,6 +204,16 @@ baseline, loaded canary or apparent kill. The child exit remains available
 in the execution record. A corrupt baseline blocks the sample and a corrupt
 canary blocks its file. Independent checks start from the pristine template.
 
+A check that completes with exit 124, the status GNU `timeout` returns when a
+wrapper's own deadline expires, did not finish, so its exit is no verdict. A
+baseline records `infra_error` and blocks the sample, a mutant records
+`infra_error` instead of `killed`, and a canary records `infra_error` and
+leaves its file's candidates unjudged. The child keeps exit
+124 and the rationale names the wrapper status. Only the probe's shared
+deadline records `timeout`, and later checks still run within it. Receipts
+written before this distinction may list such a mutant as `killed`; the
+checker still reads them.
+
 Discovery, preparation, checks and post-check verification share the
 `budget.max_seconds` monotonic deadline, which defaults to 60 seconds. The
 origin precedes Git discovery. Select the narrowest command covering the
