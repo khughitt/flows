@@ -567,6 +567,16 @@ def _output_tail(stdout: str, stderr: str) -> str:
     return marker + encoded[-keep:].decode("utf-8", errors="ignore")
 
 
+WRAPPER_TIMEOUT_EXIT = 124
+
+
+def _wrapper_timeout_detail(check: str, stdout: str, stderr: str) -> str:
+    """A completed check returning 124 most likely hit a wrapper's own deadline (GNU timeout)."""
+    return (f"{check} exited 124, the status GNU timeout returns when a wrapper's own deadline "
+            "expires, so the check did not finish and its exit is no verdict; output tail: "
+            f"{_output_tail(stdout, stderr)}")
+
+
 def _is_infra_failure(rc: int, output: str) -> bool:
     if rc < 0 or rc in (3, 4, 5, 126, 127):
         return True
@@ -974,8 +984,12 @@ def _execute_probe_phase(scratch, origin, deadline, kind, subject, command, root
     row["stage"] = "complete"
     if kind == "baseline":
         result = "passed" if rc == 0 else "infra_error"
-        if rc != 0:
+        if rc == WRAPPER_TIMEOUT_EXIT:
+            detail = _wrapper_timeout_detail("Unmutated baseline check", stdout, stderr)
+        elif rc != 0:
             detail = f"Unmutated baseline check failed (exit {rc}); output tail: {_output_tail(stdout, stderr)}"
+    elif rc == WRAPPER_TIMEOUT_EXIT:
+        result, detail = "infra_error", _wrapper_timeout_detail("Check command", stdout, stderr)
     elif kind == "canary":
         result = "loaded" if rc != 0 else "not_loaded"
     elif rc == 0:
