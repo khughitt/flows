@@ -134,7 +134,34 @@ require the pinned interpreter and exact dependencies in the named offline
 cache. Run its dependency-resolution preflight offline with those same pins
 before sampling. If a prerequisite is missing, print which one and fail
 the baseline as infrastructure. Provision dependencies outside the probe.
-The runner records the immediate wrapper program and the supplied environment.
+
+A recipe that runs `host-budget run`, like sci's `test-one`, finds the user
+runtime through `XDG_RUNTIME_DIR` and its policy under the configuration home,
+and the private `HOME` hides both. Resolve and check them in your own shell
+before the probe; this prints the lines to copy into the wrapper:
+
+```sh
+runtime=${XDG_RUNTIME_DIR:-}
+named=${HOSTKIT_BUDGET_POLICY:-${XDG_CONFIG_HOME:-$HOME/.config}/hostkit/budget.toml}
+policy=$(realpath -e -- "$named" 2>/dev/null) || policy=
+if ! test -d "$runtime" || ! test -w "$runtime"; then
+    echo "Missing prerequisite: writable user runtime XDG_RUNTIME_DIR=$runtime" >&2
+elif ! test -f "$policy" || ! test -r "$policy"; then
+    echo "Missing prerequisite: readable host-budget policy $named" >&2
+else
+    printf 'export XDG_RUNTIME_DIR=%s\nexport HOSTKIT_BUDGET_POLICY=%s\n' "$runtime" "$policy"
+fi
+```
+
+Put the two printed `export` lines, with their literal values, after the
+wrapper's `set -eu`. Do not export `XDG_CONFIG_HOME`: `tasks where` would read
+the host's registry instead of the private one the runner generated.
+`HOSTKIT_BUDGET_POLICY` names the single file host-budget needs. The
+registration check, copied-source import routing and canary stay as above.
+
+The receipt records the environment the runner supplied and the immediate
+wrapper program with its arguments. The operator supplies the wrapper's own
+exports, and the receipt does not show them.
 Use the canary to establish that the check exercised the selected copy.
 
 ### Fresh-Context Code Reviewer Prompt

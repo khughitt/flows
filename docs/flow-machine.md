@@ -234,7 +234,10 @@ disabled Git global/system configuration. Ambient credentials, Python paths
 and Git repository overrides are dropped. `--uv-cache-dir DIR` opts into
 the named existing absolute cache and supplies `UV_OFFLINE=1` and
 `UV_PYTHON_DOWNLOADS=never`. The registry under private `HOME` contains only
-the caller's registered project and its routing paths. Use a hydrated task
+the caller's registered project and its routing paths. The receipt records
+this runner-supplied environment and the immediate wrapper program. A wrapper's
+own exports, such as the host-budget runtime and policy paths, are supplied by
+the operator and do not appear in it. Use a hydrated task
 worktree for a protected recipe requiring Git or installed dependencies.
 See the [implementing step's wrapper](../skills/flow/nodes/implementing.md#stochastic-probe-stochastic-receipt).
 
