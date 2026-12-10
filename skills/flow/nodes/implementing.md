@@ -137,19 +137,21 @@ the baseline as infrastructure. Provision dependencies outside the probe.
 
 A recipe that runs `host-budget run`, like sci's `test-one`, finds the user
 runtime through `XDG_RUNTIME_DIR` and its policy under the configuration home,
-and the private `HOME` hides both. Resolve and check them in your own shell
-before the probe; this prints the lines to copy into the wrapper:
+and the private `HOME` hides both. Resolve and check them in your own bash or
+zsh before the probe. On success this prints the quoted lines to copy into the
+wrapper; otherwise it names the missing prerequisite and returns nonzero:
 
 ```sh
 runtime=${XDG_RUNTIME_DIR:-}
-named=${HOSTKIT_BUDGET_POLICY:-${XDG_CONFIG_HOME:-$HOME/.config}/hostkit/budget.toml}
+case ${XDG_CONFIG_HOME:-} in /*) config=$XDG_CONFIG_HOME ;; *) config=$HOME/.config ;; esac
+named=${HOSTKIT_BUDGET_POLICY:-$config/hostkit/budget.toml}
 policy=$(realpath -e -- "$named" 2>/dev/null) || policy=
-if ! test -d "$runtime" || ! test -w "$runtime"; then
-    echo "Missing prerequisite: writable user runtime XDG_RUNTIME_DIR=$runtime" >&2
+if [ "${runtime#/}" = "$runtime" ] || ! test -w "$runtime" || ! test -S "$runtime/bus"; then
+    echo "Missing prerequisite: user runtime with a session bus, XDG_RUNTIME_DIR=$runtime" >&2; false
 elif ! test -f "$policy" || ! test -r "$policy"; then
-    echo "Missing prerequisite: readable host-budget policy $named" >&2
+    echo "Missing prerequisite: readable host-budget policy $named" >&2; false
 else
-    printf 'export XDG_RUNTIME_DIR=%s\nexport HOSTKIT_BUDGET_POLICY=%s\n' "$runtime" "$policy"
+    printf 'export XDG_RUNTIME_DIR=%q\nexport HOSTKIT_BUDGET_POLICY=%q\n' "$runtime" "$policy"
 fi
 ```
 
