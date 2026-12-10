@@ -134,7 +134,36 @@ require the pinned interpreter and exact dependencies in the named offline
 cache. Run its dependency-resolution preflight offline with those same pins
 before sampling. If a prerequisite is missing, print which one and fail
 the baseline as infrastructure. Provision dependencies outside the probe.
-The runner records the immediate wrapper program and the supplied environment.
+
+A recipe that runs `host-budget run`, like sci's `test-one`, finds the user
+runtime through `XDG_RUNTIME_DIR` and its policy under the configuration home,
+and the private `HOME` hides both. Resolve and check them in your own bash or
+zsh before the probe. On success this prints the quoted lines to copy into the
+wrapper; otherwise it names the missing prerequisite and returns nonzero:
+
+```sh
+runtime=${XDG_RUNTIME_DIR:-}
+case ${XDG_CONFIG_HOME:-} in /*) config=$XDG_CONFIG_HOME ;; *) config=$HOME/.config ;; esac
+named=${HOSTKIT_BUDGET_POLICY:-$config/hostkit/budget.toml}
+policy=$(realpath -e -- "$named" 2>/dev/null) || policy=
+if [ "${runtime#/}" = "$runtime" ] || ! test -w "$runtime" || ! test -S "$runtime/bus"; then
+    echo "Missing prerequisite: user runtime with a session bus, XDG_RUNTIME_DIR=$runtime" >&2; false
+elif ! test -f "$policy" || ! test -r "$policy"; then
+    echo "Missing prerequisite: readable host-budget policy $named" >&2; false
+else
+    printf 'export XDG_RUNTIME_DIR=%q\nexport HOSTKIT_BUDGET_POLICY=%q\n' "$runtime" "$policy"
+fi
+```
+
+Put the two printed `export` lines, with their literal values, after the
+wrapper's `set -eu`. Do not export `XDG_CONFIG_HOME`: `tasks where` would read
+the host's registry instead of the private one the runner generated.
+`HOSTKIT_BUDGET_POLICY` names the single file host-budget needs. The
+registration check, copied-source import routing and canary stay as above.
+
+The receipt records the environment the runner supplied and the immediate
+wrapper program with its arguments. The operator supplies the wrapper's own
+exports, and the receipt does not show them.
 Use the canary to establish that the check exercised the selected copy.
 
 ### Fresh-Context Code Reviewer Prompt
