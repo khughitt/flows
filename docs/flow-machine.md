@@ -721,7 +721,9 @@ with a distinct fragment for each review or attach the reviews separately.
 Run `bin/review record <task> <file> --relayed-from <source>` with an impl submission
 whose `artifact.ref` is `{"commit":"<full lowercase 40-hex commit ID>"}`. The recorder
 projects that local commit onto the covered tree without switching checkouts,
-fetching objects, or substituting Git replacement objects. A report that identifies
+fetching objects, or substituting Git replacement objects. It checks the invoking
+checkout against the project's registered code repository, including worktrees of
+a linked project's code checkout. A report that identifies
 only a moving branch or cannot establish the reviewed snapshot can be kept as
 evidence while a fresh review is arranged.
 

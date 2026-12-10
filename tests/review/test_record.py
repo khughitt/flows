@@ -338,6 +338,31 @@ def test_reviewer_supplied_tool_fields_and_wrong_task_write_nothing(scratch, pro
 RELAY_SOURCE = "conversation://fixture#review-1"
 
 
+@pytest.mark.parametrize("use_worktree", [False, True], ids=["main-checkout", "worktree"])
+def test_relayed_review_binds_the_code_commit_of_a_linked_project(scratch, use_worktree):
+    code = scratch.repository("linked-code")
+    (code / "source.txt").write_text("Reviewed code\n")
+    commit = scratch.commit(code)
+    reviewed_tree = scratch.git(code, "rev-parse", f"{commit}^{{tree}}")
+    records = scratch.repository("linked-records")
+    scratch.commit(records)
+    scratch.tasks(records, "init", "--prefix", "fixture", "--checkout", str(code))
+    task = scratch.tasks(records, "add", "Review linked checkout", "--process", "direct")["id"]
+
+    checkout = code
+    if use_worktree:
+        checkout = scratch.root / "linked-worktree"
+        scratch.git(code, "worktree", "add", "--detach", checkout, commit)
+    document = submission(task, "impl", {"commit": commit})
+    result = scratch.review(checkout, "record", task, write_input(scratch, document),
+                            "--relayed-from", RELAY_SOURCE)
+
+    assert result.returncode == 0, result.stderr
+    record = json.loads(attached(scratch.show(checkout, task), "review-impl-1.json"))
+    assert record["artifact"]["ref"] == {"tree": reviewed_tree}
+    assert record["recorded"]["relay"]["commit"] == commit
+
+
 @pytest.mark.parametrize("replacement", [False, True])
 def test_relayed_review_binds_the_earlier_commit_from_the_active_in_tree_checkout(scratch, replacement):
     checkout, task = scratch.project("fixture")

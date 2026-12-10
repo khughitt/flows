@@ -171,7 +171,7 @@ def bind_relayed(task_id: str, commit: str, checkout: Path) -> dict:
             raise BindingError(f"{root} is not in the project for {task_id}")
         common_dir = ("rev-parse", "--path-format=absolute", "--git-common-dir")
         actual = Path(covered_tree.git(root, *common_dir, env=env)).resolve()
-        expected = Path(covered_tree.git(Path(project["root"]), *common_dir, env=env)).resolve()
+        expected = Path(covered_tree.git(Path(project["checkout"]), *common_dir, env=env)).resolve()
         if actual != expected:
             raise BindingError(f"{root} is not a checkout of the registered code repository for {task_id}")
         if covered_tree.git(root, "cat-file", "-t", commit, env=env) != "commit":
