@@ -62,8 +62,8 @@ leaves the child on its ordinary review route.
   fresh-context read-only Builder Check subagent before posting the `designed`
   gate. It publishes its round with `<flows-root>/bin/review record <id>
   <file>`, which attaches the record and its rendered report and writes the
-  `review: spec round 1` note (so the first human decision via `flow-gate
-  take` writes `round: spec 2`); read it with `review show <id> --kind spec`.
+  `review: spec round 1` note (`flow-gate take` writes the human decision as
+  the next spec round, `round: spec 2` after a single Builder Check); read it with `review show <id> --kind spec`.
   If it could not record, record its JSON yourself with `--fallback-for
   <harness>:<session>` before acting on it. Settle its `user` questions with
   the person before posting the gate, then freeze the revised spec; a

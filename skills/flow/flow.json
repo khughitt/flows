@@ -338,7 +338,7 @@
         "planned"
       ],
       "artifact": "verification output; typed review records with decisions on every finding; the covered tree",
-      "check": "commands ran against tree <f>; each new test failed against a targeted break; checks name the real store swept and the probe when applicable",
+      "check": "commands ran against tree <f>; each new test failed against a targeted break; checks name the real store swept (or the sample and why) and the probe when applicable",
       "judge": "reviewer",
       "closes_on": "document:review-record",
       "record": {

@@ -42,8 +42,9 @@ Any brief that hands work to an implementer (a child's scope brief, a subagent
 dispatch) carries the contract the piece must satisfy, or its path, and a
 one-line why for each detail that looks removable: an implementer who does not
 know why a detail exists simplifies it away. Fold the deferred minors that fall
-in the next child's footprint into its brief, each with its own RED test; that
-child becomes their owner.
+in the next child's footprint into its brief (supported: in the dispatch
+handoff, never the frozen plan), a behaviour fix with its own RED test, and
+note on the parent which child now owns each.
 
 ### Children's verified gate
 
@@ -128,7 +129,8 @@ dispatch a fresh implementer on a more capable model tier.
 complexity: a mechanical child need not inherit the session's top model. Give
 each dispatch its brief, the rulings and the current tree, never earlier
 children's transcripts, and have long output (logs, full test runs) written to
-a `<slug>-report.md` outside the worktree, returning its path, so neither the
+a `<slug>-report.md` in the plan workspace (without one, the task's
+`$WORK_ROOT` scratch), returning its path, so neither the
 implementer's context nor yours grows with each child.
 
 **Inline execution.** When the person chose inline, the controller runs each
@@ -151,7 +153,8 @@ Do not spawn subagents. Follow TDD strictly:
 3. Run <FOCUSED_TEST_CMD> and <HYGIENE_CMD> (the project's declared hygiene route) to confirm GREEN, then the checkout's prescribed pre-commit checks under its effective test policy.
 4. Commit your changes on the worktree branch using a conventional commit message (no AI attribution trailers).
 
-Return your status (`DONE`, `DONE_WITH_CONCERNS`, `NEEDS_CONTEXT`, or `BLOCKED`), the commit SHA, the exact test commands and counts run, and the RED output.
+Write long output (full logs and test runs) to <REPORT_PATH>, not into your reply.
+Return your status (`DONE`, `DONE_WITH_CONCERNS`, `NEEDS_CONTEXT`, or `BLOCKED`), the commit SHA, the exact test commands and counts run, the RED output, and <REPORT_PATH> if you wrote it.
 ```
 
 ### Single-Subagent Batching Prompt
