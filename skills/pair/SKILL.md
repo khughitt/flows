@@ -161,14 +161,21 @@ wider than the question, apply the narrow reading and file the rest as a task.
    limit its sixth verdict is that message.
 2. The lead asks one question: the issue, both positions, its recommendation. It parks the task
    on that question as a named decision, pinned to the revision for an approval, and ends its
-   turn with no wait running. It tells the reviewer first; before the reviewer has joined it asks
-   at once and tells it after the join. The run stays open.
+   turn with no wait running. It tells a joined reviewer first.
+   - With a terminal reviewer, the run stays open. If the reviewer has yet to join, tell it
+     after the join.
+   - With a headless launch already started, the lead closes the peer run and reaps the launcher
+     before ending its turn. Record the reviewer session id if known, the pending step, the
+     relevant artifact revisions and recorded rounds, and the round count for the artifact.
+     The user can resume the reviewer in their own terminal or start one there when work resumes.
 3. On the answer, the lead records it against that decision unless it is already answered:
    `tasks decision answer <task> <decision id>` with the user's words in `--reply` (a question)
    or `--accept` or `--decline` (an approval; a yes with changes is a decline), and
-   `--by user --source <harness>:<session>`. Then `tasks start`, and tell the reviewer (Lead 6
-   for an artifact's approval, Implementation 8 for a merge). The run goes on; a requested
-   change is a new revision and round; an answer that ends the work closes the run.
+   `--by user --source <harness>:<session>`. Then `tasks start`. If the run was closed and work
+   continues, open a new run and give the user the reviewer kickoff line (Lead 1). Continue
+   from the saved revision and round count. Tell the joined reviewer what the user decided
+   (Lead 6 for an artifact's approval, Implementation 8 for a merge). A requested change is a
+   new revision and round. When the answer ends the work, close any run that is still open.
 4. Permission is given in the session that will use it: the lead asks the user to give a
    terminal reviewer's permission in that terminal. If a headless reviewer needs permission,
    it tells the lead and stops. Follow the headless recovery procedure below. A peer message or
@@ -247,8 +254,9 @@ launcher exited too.
 ## Lead
 
 1. `tasks start`, then `peer open <task>` at once, so the reviewer can join while you work.
-   With the complete attended `start` line, follow Headless reviewer. Otherwise, if
-   `peer show <task>` does not show the reviewer joined, give the user the kickoff line,
+   With the complete attended `start` line, settle any initial questions in Lead 2 before
+   launching, then follow Headless reviewer. Otherwise, if `peer show <task>` does not show
+   the reviewer joined, give the user the kickoff line,
    `pair on <task>, reviewer`, with the task's full id, as a short message of its own, alone on
    its line and outside any question's text, and say to start the second session with exactly
    that line, not a request to review, if it is not running yet. It must stay visible: in Claude Code, text written earlier
