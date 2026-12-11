@@ -9,7 +9,7 @@ import tempfile
 from flows import task_records
 from flows.commands.refusal import Refusal
 from flows.review import decisions, identity, rounds
-from flows.review.artifacts import BindingError, bind_revision, blob_at, refuse_input_in_tree
+from flows.review.artifacts import BindingError, SecondaryError, bind_revision, blob_at, refuse_input_in_tree
 from flows.review.citations import check_citations
 from flows.review.contracts import ContractError, encode, parse_decisions, validate_stored_decisions
 
@@ -20,6 +20,7 @@ ROUTES = {
     "file": "pin the revision by commit, or decide on the revision as it is now",
     "pinned": "correct the pinned commit and path so they name the decided bytes, or decide on the revision as it is now",
     "tree": "record the decisions from a checkout whose flow-state fingerprint matches that tree",
+    "secondary": "name a commit that is present in that project's registered code repository",
 }
 
 
@@ -57,7 +58,7 @@ def _bind_events(task_id, kind, events, checkout):
         try:
             target = bind_revision(task_id, "impl" if form == "tree" else kind, revision, checkout)
         except BindingError as error:
-            route = "pinned" if "commit" in revision else form
+            route = "secondary" if isinstance(error, SecondaryError) else "pinned" if "commit" in revision else form
             raise Refusal(f"{error}. This decisions set was never recorded: {ROUTES[route]}") from error
         if form == "file":
             target = {**revision, "path": target["path"], "repository": target["repository"], "blob": target["blob"]}

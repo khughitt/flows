@@ -652,8 +652,8 @@ schemas reject unknown properties and fields the tool adds. A review is addresse
 
 | Record part | Meaning |
 | --- | --- |
-| artifact | spec or plan: path and sha256, with optional `repo` (the project directory: `records`, the default, or a code checkout) and `commit`; `path` is absolute or relative to the selected repository's Git root, not the project directory (`<prefix>/docs/...` in a shared `records` repository). An ordinary impl submission names the flow-state fingerprint `tree`. A relayed impl submission names a full `commit`. Stored impl refs always contain the covered `tree`. |
-| basis | what the review rests on besides the artifact, such as a plan's approved spec: label, repo, full commit and optional path, stored as given and not checked |
+| artifact | spec or plan: path and sha256, with optional `repo` (the project directory: `records`, the default, or a code checkout) and `commit`; `path` is absolute or relative to the selected repository's Git root, not the project directory (`<prefix>/docs/...` in a shared `records` repository). An ordinary impl submission names the flow-state fingerprint `tree`. A relayed impl submission names a full `commit`. Stored impl refs always contain the covered `tree`. A `tree` ref may add `secondary`, the commits the review also read in other projects (see Secondary repository revisions). |
+| basis | what the review rests on besides the artifact, such as a plan's approved spec: label, repo, full commit and optional path, stored as given and not checked; a commit the review read in another project goes in the artifact's `secondary`, which is bound |
 | verdict / summary | accept or revise; the reviewer's headline paragraph |
 | findings | stable ids, severity critical, important or minor, kind defect or decision; a decision names its decider (user or author), question, options and the reviewer's recommendation with its reason |
 | prior / prior_scope | earlier-round findings rechecked, as `<round>/<id>`, with status and method (executed, read or not-checked) |
@@ -726,13 +726,59 @@ ignore is refused before the retry check, since saving it there moves the finger
 names (a relayed submission binds a historical commit, so its location is not checked);
 `decide` refuses the same for a document with a tree revision.
 A first admission binds the revision (exact bytes at a commit, or the live file in its
-own repository; the current fingerprint for impl), refuses a changed submission for
-the same revision and session, computes the round from every writer's reservations,
+own repository; the current fingerprint for impl, with each `secondary` commit), refuses a
+changed submission for the same revision and session, computes the round from every writer's reservations,
 checks the `review:` note with `flow-state check` and the regime companion with obs's
 grammar, and publishes `round-<kind>-<n>.json`, `review-<kind>-<n>.json` and
 `review-<kind>-<n>.md` with those notes in one atomic `tasks attach`. It prints the
 handoff ending in `files:review-<kind>-<n>.json sha256:<record sha256>`. A collision
 retries from the retry check, at most three times.
+
+### Secondary repository revisions
+
+A combined implementation review can read a commit in another registered project, such as
+a consumer updated in the same change. An impl `tree` revision, in a review's
+`artifact.ref` or a disposition's `revision`, names each such commit in `secondary`:
+
+```json
+{
+  "tree": "4444444444444444444444444444444444444444",
+  "secondary": [
+    { "repository": "data:code", "commit": "5555555555555555555555555555555555555555" }
+  ]
+}
+```
+
+`repository` is `<prefix>:code`, the code checkout tasks registers for that prefix (for a
+linked project, its code checkout, not its records directory), and `commit` is a full
+commit ID. Each repository appears once. The repository the primary tree is read from,
+the checkout the command runs in, is refused: its revision is the primary tree. A relayed
+`commit` ref and an adoption take no `secondary`.
+
+`record` and `decide` bind each entry as a relayed commit is bound: the commit must be a
+commit in that repository's local objects, and it is projected onto the project's covered
+tree without fetching or substituting replacement objects. The stored entry adds that
+`tree`, and entries are stored in repository order. A commit that cannot be bound is
+refused, and nothing is recorded.
+
+An impl review's revision is its primary tree with each secondary repository's covered
+tree. A re-review after a correction that changed only a secondary repository therefore
+names the corrected commit, is a different revision, and records as the next round, the
+same reviewer session included. A changed submission for the same primary and secondary
+trees from one session is still refused. A review that names no `secondary` keeps the
+primary tree alone as its revision.
+
+`flow-gate verdict note` reads these entries in two ways. A secondary tree named by a
+finding's latest disposition must be one that the finding's round or a later active round
+reviewed, exactly; this is stricter than the primary, whose dispositions are not compared
+with the tree the latest round read. A correction no round read is refused. There are two
+ways through: record a review whose `secondary` names the dispositioned commit; or, when
+the repository moved on and a round reviewed a later commit that carries the correction,
+record a further disposition with `review decide` that names the commit that round read.
+The second costs no review round. The latest
+round's own secondary commits are bound again and must still read as the trees it stored.
+The `gate: verified` note itself names only the primary tree. The gate cannot tell whether
+a secondary commit is the one that project will land; that project's own closure decides.
 
 ### Record a relayed implementation review
 
@@ -789,7 +835,8 @@ approval accepted for an adoption, whose pin names the adopted revision (by sha2
 with the repository-relative path, or for a records file the path without its
 `<prefix>/`; or by commit with the same path holding the adopted blob). Its answer is
 the quote: the event's words and time are the resolution's text and time. It binds every
-file revision as `record` does and every tree revision to the working fingerprint, and
+file revision as `record` does and every tree revision to the working fingerprint, with
+its `secondary` commits, and
 publishes `review-<kind>-<n>-decisions-<k>.json` with `review decisions: <kind> round
 <n> set <k> — <type> <count>, …; by: <label>` (delegated events counted apart, as
 `delegated decision` and `delegated adoption`), a note obs does not count as a round.
@@ -827,7 +874,8 @@ record), or for a minor `deferred` to an open owner; a user-decider finding also
 decision, whose choice is the user's quoted words or the option they name exactly
 (`choice_source` `words`), with any disposition choice equal to it. A delegated decision
 and a recorder's reading of the user's words are refused, each with its own message.
-The latest round must be non-relayed and its tree must match the current fingerprint. The note lists every active round's findings as
+The latest round must be non-relayed and its tree must match the current fingerprint;
+secondary revisions are checked as Secondary repository revisions says. The note lists every active round's findings as
 `<severity> <disposition> [<owner>] <n>/<id> <title>` (critical shown as important;
 commas and semicolons in titles become spaces) and the latest round's reviewer label
 without effort, plus its session; `flow-state check` judges it before it is written.

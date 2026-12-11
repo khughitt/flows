@@ -119,6 +119,7 @@ PLAN = b"# Plan\n\n### Task 1: Build\n"
 ROUTES_FILE = "pin the reviewed revision by commit, or review the current revision"
 ROUTES_PINNED = "correct the pinned commit and path so they name the"
 ROUTES_TREE = "rerun from a checkout whose flow-state fingerprint matches the reviewed tree"
+ROUTES_SECONDARY = "name a commit that is present in that project's registered code repository"
 
 
 def session(n):
@@ -201,6 +202,20 @@ def pinned_work(scratch, checkout, task):
         path.write_bytes(data)
         work[name] = file_ref(path, data)
     return {"tree": tree, "work": work, "diff_sha256": sha256(diff).hexdigest()}
+
+
+def secondary_project(scratch, project, prefix="data"):
+    """A second registered project beside the fixture one, sharing its records repository."""
+    checkout, _ = scratch.project(prefix, records=project["records"])
+    return checkout
+
+
+def secondary_commit(scratch, checkout, text):
+    """One committed change in a secondary project: its submitted entry and covered tree."""
+    (checkout / "consumer.py").write_text(text)
+    commit = scratch.commit(checkout)
+    return ({"repository": f"{checkout.name}:code", "commit": commit},
+            scratch.git(checkout, "rev-parse", f"{commit}^{{tree}}"))
 
 
 def write_input(scratch, document, name="review.json"):

@@ -92,8 +92,14 @@ def _require_unique(items, label):
     return seen
 
 
+def _require_one_commit_per_repository(revision):
+    """A tree revision's `secondary` list names each other repository once."""
+    _require_unique((entry["repository"] for entry in revision.get("secondary", [])), "secondary repository")
+
+
 def _validate_review(document, form):
     _validate(document, "review-record", form)
+    _require_one_commit_per_repository(document["artifact"]["ref"])
     findings = document["findings"]
     _require_unique((finding["id"] for finding in findings), "finding ID")
     for finding in findings:
@@ -117,8 +123,12 @@ def _validate_decisions(document, form):
     _validate(document, "review-decisions", form)
     kind = document["review"]["kind"]
     for event in document["events"]:
-        if "revision" in event and ("tree" in event["revision"]) != (kind == "impl"):
-            raise ContractError(f"{kind} decisions require revisions of the reviewed artifact kind")
+        if "revision" not in event:
+            continue
+        if ("tree" in event["revision"]) != (kind == "impl"):
+            route = ": a tree, with another repository's commit under its `secondary` list" if kind == "impl" else ""
+            raise ContractError(f"{kind} decisions require revisions of the reviewed artifact kind{route}")
+        _require_one_commit_per_repository(event["revision"])
 
 
 def parse_decisions(raw: bytes, address: tuple[str, str, int]) -> dict:

@@ -11,9 +11,9 @@ import time
 import pytest
 
 from review_fixtures import (
-    CODEX_THREAD, FLOW_STATE, REPO, ROUTES_FILE, ROUTES_PINNED, ROUTES_TREE, SPEC, VERIFIED, attached, fake_relay,
-    file_ref, decide, decisions, executable, findings, pointer_of, ref_for, review_notes, session, submission, tree_of,
-    write_input,
+    CODEX_THREAD, FLOW_STATE, REPO, ROUTES_FILE, ROUTES_PINNED, ROUTES_SECONDARY, ROUTES_TREE, SPEC, VERIFIED, attached,
+    fake_relay, file_ref, decide, decisions, executable, findings, pointer_of, ref_for, review_notes,
+    secondary_commit, secondary_project, session, submission, tree_of, write_input,
 )
 from flows.review.contracts import validate_stored_review
 from flows.review.identity import credit, observe_identity
@@ -177,6 +177,54 @@ def test_a_changed_submission_for_the_same_revision_and_session_names_the_first(
     refused = scratch.review(checkout, "record", task, write_input(scratch, pinned, "pinned.json"))
     assert refused.returncode == 1 and f"{task} spec 1" in refused.stderr
     assert len(review_notes(scratch.show(checkout, task))) == 1
+
+
+def test_a_secondary_only_correction_is_a_new_revision_for_the_same_session(scratch, project):
+    """The primary tree is unchanged and the correction lands in another project (flows-7d1c06)."""
+    checkout, task = project["checkout"], project["task"]
+    other = secondary_project(scratch, project)
+    first, first_tree = secondary_commit(scratch, other, "value = 1\n")
+    tree = tree_of(scratch, checkout)
+    document = submission(task, "impl", {"tree": tree, "secondary": [first]})
+    result = scratch.review(checkout, "record", task, write_input(scratch, document))
+    assert result.returncode == 0, result.stderr
+    show = scratch.show(checkout, task)
+    bound = {"tree": tree, "secondary": [{**first, "tree": first_tree}]}
+    assert json.loads(attached(show, "review-impl-1.json"))["artifact"]["ref"] == bound
+    assert json.loads(attached(show, "round-impl-1.json"))["artifact"] == bound
+    report = attached(show, "review-impl-1.md").decode()
+    assert f"- Secondary repository data:code at commit `{first['commit']}` (covered tree `{first_tree}`)" in report
+
+    # A changed submission for the same primary and secondary trees is still the same revision.
+    changed = write_input(scratch, {**document, "summary": "A second opinion."}, "changed.json")
+    refused = scratch.review(checkout, "record", task, changed)
+    assert refused.returncode == 1 and f"{task} impl 1 for this revision" in refused.stderr
+    # So is a new commit of the same content: the revision is the covered tree, not the commit.
+    recommit = {"repository": "data:code", "commit": scratch.commit(other)}
+    assert recommit["commit"] != first["commit"]
+    same = submission(task, "impl", {"tree": tree, "secondary": [recommit]}, summary="The same content again.")
+    refused = scratch.review(checkout, "record", task, write_input(scratch, same, "same.json"))
+    assert refused.returncode == 1 and f"{task} impl 1 for this revision" in refused.stderr
+
+    second, second_tree = secondary_commit(scratch, other, "value = 2\n")
+    assert tree_of(scratch, checkout) == tree
+    recheck = submission(task, "impl", {"tree": tree, "secondary": [second]}, verdict="accept", findings=[], prior=[])
+    result = scratch.review(checkout, "record", task, write_input(scratch, recheck, "recheck.json"))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith(f"recorded {task} impl 2")
+    record = json.loads(attached(scratch.show(checkout, task), "review-impl-2.json"))
+    assert record["artifact"]["ref"] == {"tree": tree, "secondary": [{**second, "tree": second_tree}]}
+    assert record["reviewer"]["session"] == json.loads(attached(show, "review-impl-1.json"))["reviewer"]["session"]
+
+
+def test_a_review_of_an_unavailable_secondary_commit_is_never_recorded(scratch, project):
+    checkout, task = project["checkout"], project["task"]
+    secondary_project(scratch, project)
+    ref = {"tree": tree_of(scratch, checkout), "secondary": [{"repository": "data:code", "commit": "3" * 40}]}
+    refused = scratch.review(checkout, "record", task, write_input(scratch, submission(task, "impl", ref)))
+    assert refused.returncode == 1, refused.stderr
+    assert "data:code" in refused.stderr and ROUTES_SECONDARY in refused.stderr
+    assert review_notes(scratch.show(checkout, task)) == []
 
 
 @pytest.mark.parametrize("first_mode", ["fallback", "self"])

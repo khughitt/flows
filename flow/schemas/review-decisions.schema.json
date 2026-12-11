@@ -167,7 +167,7 @@
               "$ref": "urn:flows:review-record:1#/$defs/boundFile"
             },
             {
-              "$ref": "urn:flows:review-record:1#/$defs/tree"
+              "$ref": "urn:flows:review-record:1#/$defs/boundTree"
             }
           ]
         }

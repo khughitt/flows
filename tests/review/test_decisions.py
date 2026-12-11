@@ -8,8 +8,9 @@ import pytest
 from flows.review.contracts import validate_stored_decisions
 from flows.review.decisions import decisions_note
 from review_fixtures import (
-    GRANT, HUMAN, ROUTES_PINNED, SPEC, attached, decide, decisions, delegated, file_ref, findings, notes,
-    pointer_of, proc_lock_waiters, record, session, tree_of, wait_until, write_input,
+    GRANT, HUMAN, ROUTES_PINNED, ROUTES_SECONDARY, SPEC, attached, decide, decisions, delegated, file_ref, findings,
+    notes, pointer_of, proc_lock_waiters, record, secondary_commit, secondary_project, session, tree_of, wait_until,
+    write_input,
 )
 
 
@@ -114,6 +115,32 @@ def test_tree_revisions_must_be_the_working_fingerprint(scratch, project):
     stale = {**document, "events": [{**document["events"][0], "why": "Fixed again."}]}
     refused = decide(scratch, project, "impl", 1, stale, "stale.json")
     assert refused.returncode == 1 and "fingerprint" in refused.stderr
+
+
+def test_a_disposition_names_the_corrected_secondary_commit(scratch, project):
+    """The fix changes only another project's checkout; the disposition binds its commit (flows-7d1c06)."""
+    checkout = project["checkout"]
+    other = secondary_project(scratch, project)
+    first, _ = secondary_commit(scratch, other, "value = 1\n")
+    tree = tree_of(scratch, checkout)
+    digest = record(scratch, project, "impl", ref={"tree": tree, "secondary": [first]})
+    second, second_tree = secondary_commit(scratch, other, "value = 2\n")
+    event = {"type": "disposition", "finding": "N1", "outcome": "addressed", "why": "Fixed in data.",
+             "revision": {"tree": tree, "secondary": [second]}}
+    result = decide(scratch, project, "impl", 1, decisions(project, "impl", 1, digest, [event]))
+    assert result.returncode == 0, result.stderr
+    show = scratch.show(checkout, project["task"])
+    stored = json.loads(attached(show, "review-impl-1-decisions-1.json"))
+    validate_stored_decisions(stored)
+    assert stored["events"][0]["revision"] == {"tree": tree, "secondary": [{**second, "tree": second_tree}]}
+    history = " ".join(scratch.review(checkout, "show", project["task"], "--kind", "impl").stdout.split())
+    assert f"Revision: tree {tree} with data:code commit {first['commit']}" in history
+    assert f"addressed, at tree {tree} with data:code commit {second['commit']} tree {second_tree}" in history
+
+    missing = {**event, "why": "Fixed elsewhere.",
+               "revision": {"tree": tree, "secondary": [{"repository": "data:code", "commit": "3" * 40}]}}
+    refused = decide(scratch, project, "impl", 1, decisions(project, "impl", 1, digest, [missing]), "missing.json")
+    assert refused.returncode == 1 and "data:code" in refused.stderr and ROUTES_SECONDARY in refused.stderr
 
 
 def test_a_tree_decisions_input_inside_the_covered_tree_is_refused(scratch, project):

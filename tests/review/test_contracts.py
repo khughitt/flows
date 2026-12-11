@@ -127,6 +127,82 @@ def test_bad_review_refused(review, mutation):
         parse_review(encode(review), TASK)
 
 
+SECONDARY = {"repository": "data:code", "commit": "d" * 40}
+
+
+def impl(review, **ref):
+    review["artifact"] = {"kind": "impl", "ref": {"tree": "a" * 40, **ref}}
+    return review
+
+
+def test_an_impl_review_names_secondary_repository_commits(review):
+    """A review that also read another project's commit names it beside the primary tree (flows-7d1c06)."""
+    other = {"repository": "sci:code", "commit": "e" * 40}
+    assert parse_review(encode(impl(review, secondary=[SECONDARY, other])), TASK) == review
+    assert parse_review(encode(impl(review)), TASK) == review
+
+
+@pytest.mark.parametrize("secondary", [
+    [],
+    [SECONDARY, {**SECONDARY, "commit": "e" * 40}],
+    [{"repository": "data:records", "commit": "d" * 40}],
+    [{"repository": "data", "commit": "d" * 40}],
+    [{"repository": "data:code", "commit": "main"}],
+    [{"repository": "data:code"}],
+    [{**SECONDARY, "tree": "f" * 40}],
+    [{**SECONDARY, "path": "consumer.py"}],
+])
+def test_bad_secondary_entries_refused(review, secondary):
+    with pytest.raises(ContractError):
+        parse_review(encode(impl(review, secondary=secondary)), TASK)
+
+
+def test_a_relayed_commit_ref_takes_no_secondary(review):
+    review["artifact"] = {"kind": "impl", "ref": {"commit": "a" * 40, "secondary": [SECONDARY]}}
+    with pytest.raises(ContractError):
+        parse_review(encode(review), TASK)
+
+
+def test_stored_secondary_entries_carry_their_covered_tree(review, decisions):
+    recorder = {"harness": "none", "source": "none", "binding": "none"}
+    at = "2026-11-22T12:00:00Z"
+    bound = [{**SECONDARY, "tree": "f" * 40}]
+    impl(review, secondary=bound).update(
+        round=3, input_sha256=SHA256, recorded={"at": at, "mode": "self", "recorder": recorder},
+        reviewer={"harness": "none", "label": "none"})
+    validate_stored_review(review)
+    review["artifact"]["ref"]["secondary"] = [SECONDARY]
+    with pytest.raises(ContractError):
+        validate_stored_review(review)
+    review["artifact"]["ref"]["secondary"] = [*bound, {**bound[0], "tree": "e" * 40}]
+    with pytest.raises(ContractError):
+        validate_stored_review(review)
+
+    decisions["review"]["kind"] = "impl"
+    disposition = {"type": "disposition", "finding": "N1", "outcome": "addressed", "why": "Fixed in data.",
+                   "revision": {"tree": "a" * 40, "secondary": [SECONDARY]}}
+    decisions["events"] = [disposition]
+    assert parse_decisions(encode(decisions), (TASK, "impl", 3)) == decisions
+    disposition["revision"]["secondary"].append({**SECONDARY, "commit": "e" * 40})
+    with pytest.raises(ContractError, match="duplicate secondary repository"):
+        parse_decisions(encode(decisions), (TASK, "impl", 3))
+    decisions.update(input_sha256=SHA256, recorded={"at": at, "recorder": recorder})
+    disposition["revision"]["secondary"] = [SECONDARY]
+    with pytest.raises(ContractError):
+        validate_stored_decisions(decisions)
+    disposition["revision"]["secondary"] = bound
+    validate_stored_decisions(decisions)
+
+
+def test_a_file_revision_on_an_impl_review_names_the_secondary_route(decisions):
+    """The refusal quarry met: a commit-and-path revision for a secondary-only correction (flows-7d1c06)."""
+    decisions["review"]["kind"] = "impl"
+    decisions["events"] = [{"type": "disposition", "finding": "N1", "outcome": "addressed", "why": "Fixed in data.",
+                            "revision": {"path": "consumer.py", "sha256": SHA256, "commit": "d" * 40}}]
+    with pytest.raises(ContractError, match="under its `secondary` list"):
+        parse_decisions(encode(decisions), (TASK, "impl", 3))
+
+
 def test_review_task_and_input_encoding_checked(review):
     with pytest.raises(ContractError):
         parse_review(encode(review), "fixture-000000")

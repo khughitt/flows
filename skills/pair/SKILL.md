@@ -394,7 +394,9 @@ pair's impl rounds are its review rounds.
    `repo` `records`, the full commit, the path from the top of that repository and the sha256 of
    those bytes; `regime` takes the brief's stages, process and rubric; a plan names the approved
    spec in `basis`. An implementation's `artifact.ref` is `{"tree": "<fingerprint>"}`, and its
-   `basis` names the head commit (`repo` `code`) and, for a planned task, the approved plan. Run
+   `basis` names the head commit (`repo` `code`) and, for a planned task, the approved plan; a
+   commit you also reviewed in another project goes in that ref's `secondary`
+   (`{"repository": "<prefix>:code", "commit": "<full commit>"}`), which is bound. Run
    `record` for it from the lead's worktree (`cd <worktree> && review record …`): it checks the
    fingerprint of the directory it runs in. If it refuses a stale tree, remove what your own
    runs left there and record again; if the lead's tree moved, ask the lead which revision is
