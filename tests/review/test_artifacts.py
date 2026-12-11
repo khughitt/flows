@@ -179,7 +179,7 @@ def test_secondary_commits_bind_to_each_projects_covered_tree(scratch):
     in_tree, _ = scratch.project("gamma")
     file_at(in_tree / "source.py")
     gamma = scratch.commit(in_tree)
-    bound = bind_secondary(task, [{"repository": "gamma:code", "commit": gamma},
+    bound = bind_secondary([{"repository": "gamma:code", "commit": gamma},
                                   {"repository": "beta:code", "commit": beta}], checkout)
     assert bound[0] == {"repository": "beta:code", "commit": beta,
                         "tree": scratch.git(detached, "rev-parse", f"{beta}^{{tree}}")}
@@ -197,13 +197,12 @@ def test_a_secondary_commit_that_cannot_be_bound_is_refused(scratch):
     other, _ = scratch.project("beta")
     commit = scratch.commit(other)
     for entry, message in (
-        ({"repository": "alpha:code", "commit": scratch.commit(checkout)}, "the task's own project"),
         ({"repository": "nosuch:code", "commit": commit}, "nosuch:code"),
         ({"repository": "beta:code", "commit": "3" * 40}, "beta:code"),
         ({"repository": "beta:code", "commit": scratch.git(other, "rev-parse", "HEAD^{tree}")}, "is not a commit"),
     ):
         with pytest.raises(SecondaryError, match=message):
-            bind_secondary(task, [entry], checkout)
+            bind_secondary([entry], checkout)
 
 
 def test_a_secondary_project_must_resolve_to_its_own_code_checkout(scratch, monkeypatch):
@@ -215,10 +214,10 @@ def test_a_secondary_project_must_resolve_to_its_own_code_checkout(scratch, monk
     resolved = artifacts._resolve("beta", checkout)
     monkeypatch.setattr(artifacts, "_resolve", lambda prefix, checkout: {**resolved, "root": None})
     with pytest.raises(SecondaryError, match="project beta has no registered code checkout"):
-        bind_secondary(task, [entry], checkout)
+        bind_secondary([entry], checkout)
     monkeypatch.setattr(artifacts, "_resolve", lambda prefix, checkout: {**resolved, "root": str(checkout)})
     with pytest.raises(SecondaryError, match="is registered to project alpha"):
-        bind_secondary(task, [entry], checkout)
+        bind_secondary([entry], checkout)
 
 
 def test_relayed_binding_takes_only_a_full_commit_id(scratch):
@@ -228,3 +227,34 @@ def test_relayed_binding_takes_only_a_full_commit_id(scratch):
     assert bind_relayed(task, commit, checkout)["tree"]
     with pytest.raises(BindingError, match="expected a full reviewed commit ID"):
         bind_relayed(task, commit[:12], checkout)
+
+
+def test_a_linked_projects_secondary_commit_binds_in_its_code_checkout(scratch):
+    """tasks resolves a linked project's prefix to its records directory; the code is elsewhere."""
+    checkout, task = scratch.project("alpha")
+    code = scratch.repository("linked-code")
+    file_at(code / "source.py")
+    commit = scratch.commit(code)
+    records = scratch.repository("linked-records")
+    scratch.commit(records)
+    scratch.tasks(records, "init", "--prefix", "gamma", "--checkout", str(code))
+    records_commit = scratch.commit(records)
+    bound, = bind_secondary([{"repository": "gamma:code", "commit": commit}], checkout)
+    assert bound["tree"] == scratch.git(code, "rev-parse", f"{commit}^{{tree}}")
+    with pytest.raises(SecondaryError, match="gamma:code"):
+        bind_secondary([{"repository": "gamma:code", "commit": records_commit}], checkout)
+
+
+def test_the_repository_the_primary_tree_is_read_from_is_not_a_secondary(scratch):
+    """The primary is the checkout the command runs in, whatever the task's prefix."""
+    checkout, task = scratch.project("alpha")
+    other, _ = scratch.project("beta")
+    alpha = {"repository": "alpha:code", "commit": scratch.commit(checkout)}
+    beta = {"repository": "beta:code", "commit": scratch.commit(other)}
+    worktree = scratch.root / "worktree"
+    scratch.git(checkout, "worktree", "add", "--detach", worktree, alpha["commit"])
+    own = "the repository the primary tree is read from"
+    for primary, refused, accepted in ((checkout, alpha, beta), (worktree, alpha, beta), (other, beta, alpha)):
+        with pytest.raises(SecondaryError, match=own):
+            bind_secondary([refused], primary)
+        assert bind_secondary([accepted], primary)[0]["commit"] == accepted["commit"]

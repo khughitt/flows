@@ -749,10 +749,11 @@ a consumer updated in the same change. An impl `tree` revision, in a review's
 }
 ```
 
-`repository` is `<prefix>:code`, the code checkout tasks registers for that prefix, and
-`commit` is a full commit ID. Each repository appears once, and the task's own project is
-refused: its revision is the primary tree. A relayed `commit` ref and an adoption take no
-`secondary`.
+`repository` is `<prefix>:code`, the code checkout tasks registers for that prefix (for a
+linked project, its code checkout, not its records directory), and `commit` is a full
+commit ID. Each repository appears once. The repository the primary tree is read from,
+the checkout the command runs in, is refused: its revision is the primary tree. A relayed
+`commit` ref and an adoption take no `secondary`.
 
 `record` and `decide` bind each entry as a relayed commit is bound: the commit must be a
 commit in that repository's local objects, and it is projected onto the project's covered
@@ -769,7 +770,12 @@ primary tree alone as its revision.
 
 `flow-gate verdict note` reads these entries in two ways. A secondary tree named by a
 finding's latest disposition must be one that the finding's round or a later active round
-reviewed; a correction no round read is refused, with the commit to review. The latest
+reviewed, exactly; this is stricter than the primary, whose dispositions are not compared
+with the tree the latest round read. A correction no round read is refused. There are two
+ways through: record a review whose `secondary` names the dispositioned commit; or, when
+the repository moved on and a round reviewed a later commit that carries the correction,
+record a further disposition with `review decide` that names the commit that round read.
+The second costs no review round. The latest
 round's own secondary commits are bound again and must still read as the trees it stored.
 The `gate: verified` note itself names only the primary tree. The gate cannot tell whether
 a secondary commit is the one that project will land; that project's own closure decides.

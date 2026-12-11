@@ -200,30 +200,32 @@ def bind_relayed(task_id: str, commit: str, checkout: Path) -> dict:
         raise BindingError(f"cannot fingerprint reviewed commit {commit} in {checkout}: {error}") from error
 
 
-def _bind_secondary_entry(task_id, entry, checkout, env):
+def _bind_secondary_entry(entry, checkout, env):
     repository, commit = entry["repository"], entry["commit"]
     prefix = repository.partition(":")[0]
-    if prefix == task_id.rsplit("-", 1)[0]:
-        raise BindingError("that is the task's own project, whose revision is the primary tree")
     root = _resolve(prefix, checkout).get("root")
     if not root:
         raise BindingError(f"project {prefix} has no registered code checkout")
-    root = Path(root)
-    project = _project(root, checkout)
+    # A linked project's root is its records directory; tasks names the code checkout apart.
+    project = _project(Path(root), checkout)
     if project["prefix"] != prefix:
         raise BindingError(f"{root} is registered to project {project['prefix']}")
-    return {"repository": repository, "commit": commit, "tree": _commit_tree(root, project, commit, env)}
+    code = Path(project["checkout"])
+    if _git_common_dir(code) == _git_common_dir(checkout):
+        raise BindingError("that is the repository the primary tree is read from")
+    return {"repository": repository, "commit": commit, "tree": _commit_tree(code, project, commit, env)}
 
 
-def bind_secondary(task_id: str, entries: list[dict], checkout: Path) -> list[dict]:
+def bind_secondary(entries: list[dict], checkout: Path) -> list[dict]:
     """Bind each secondary entry (`<prefix>:code` and a full commit) to the covered tree of that
-    commit in the project's registered code repository, from its local objects; in repository order."""
+    commit in the project's registered code checkout, from its local objects; in repository order.
+    `checkout` is where the primary tree is read, and its own repository is refused."""
     env = _local_objects_environment()
     bound = []
     for entry in sorted(entries, key=lambda entry: entry["repository"]):
         where = f"secondary {entry['repository']} at {entry['commit']}"
         try:
-            bound.append(_bind_secondary_entry(task_id, entry, checkout, env))
+            bound.append(_bind_secondary_entry(entry, checkout, env))
         except subprocess.CalledProcessError as error:
             raise SecondaryError(f"{where}: {error.stderr.strip()}") from error
         except (BindingError, OSError, KeyError, TypeError, ValueError) as error:
@@ -258,7 +260,7 @@ def bind_revision(task_id: str, kind: str, ref: dict, checkout: Path) -> dict:
             raise StaleTree(f"current flow-state fingerprint {tree} differs from reviewed tree {ref['tree']}")
         if "secondary" not in ref:
             return {"tree": tree}
-        return {"tree": tree, "secondary": bind_secondary(task_id, ref["secondary"], checkout)}
+        return {"tree": tree, "secondary": bind_secondary(ref["secondary"], checkout)}
     if kind not in ("spec", "plan"):
         raise BindingError(f"invalid artifact kind {kind!r}")
 

@@ -672,7 +672,7 @@ def gate_finding(n: int, finding: dict) -> str:
     return " ".join([text, *owner, f"{n}/{fid}", title])
 
 
-def check_secondary(task_id: str, histories: list[dict], repo: Path) -> None:
+def check_secondary(histories: list[dict], repo: Path) -> None:
     """The gate's reading of secondary repository revisions. A correction a disposition names in
     another repository must have been read by an active round, as the fingerprint requires of the
     primary tree; and the latest round's secondary commits must still bind to the trees it stored."""
@@ -688,11 +688,12 @@ def check_secondary(task_id: str, histories: list[dict], repo: Path) -> None:
                     raise GateError(
                         f"impl round {n}: {finding['id']} was dispositioned at {entry['repository']} tree "
                         f"{entry['tree']}, which no impl round from {n} on reviewed; record a review whose "
-                        f"`secondary` names commit {entry['commit']}")
+                        f"`secondary` names commit {entry['commit']}, or, if a commit a round did review "
+                        "carries the correction, a disposition that names that commit")
     latest = histories[-1]
     stored = latest["revision"].get("secondary", [])
     try:
-        current = bind_secondary(task_id, stored, repo)
+        current = bind_secondary(stored, repo)
     except BindingError as e:
         raise GateError(f"impl round {latest['round']} reviewed a secondary revision the gate cannot read: {e}") from e
     for was, now in zip(stored, current):
@@ -737,7 +738,7 @@ def write_verified(task_id, checks, repo, show):
     if latest["revision"]["tree"] != f:
         raise GateError(f"impl round {latest['round']} reviewed tree {latest['revision']['tree']}, not the current "
                         f"fingerprint {f}: the gate binds to the tree the reviewer read")
-    check_secondary(task_id, histories, repo)
+    check_secondary(histories, repo)
     reviewer = latest["reviewer"]
     label = reviewer["label"].split("@", 1)[0] + (f" session:{reviewer['session']}" if "session" in reviewer else "")
     note = f"gate: verified tree:{f} — checks: {checks}; review: {', '.join(texts) or 'none'}; reviewer: {label}"

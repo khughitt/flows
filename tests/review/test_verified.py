@@ -1,5 +1,6 @@
 """`flow-gate verdict note` derives the verified gate from every active typed impl round."""
 
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -268,6 +269,28 @@ def test_a_correction_an_earlier_round_reviewed_stays_covered_after_a_later_one(
            verdict="accept", findings=[], prior=[], name="third.json", env=scratch.reviewer(session(3)))
     result = verdict_note(scratch, project)
     assert result.returncode == 0, result.stderr
+
+
+def test_a_correction_superseded_before_its_re_review_is_dispositioned_again(scratch, project,
+                                                                             corrected_elsewhere):
+    """N1 is dispositioned at one commit, the secondary moves on, and round 2 reads the later
+    commit. The refusal names both ways through; the cheap one is a disposition at the commit
+    round 2 read (flows-7d1c06 review I2)."""
+    third, _ = secondary_commit(scratch, corrected_elsewhere["other"], "value = 3\n")
+    digest = recheck(scratch, project, corrected_elsewhere, secondary=[third])
+    refused = verdict_note(scratch, project)
+    assert refused.returncode == 1, refused.stdout
+    assert (f"record a review whose `secondary` names commit {corrected_elsewhere['second']['commit']}, or, if "
+            "a commit a round did review carries the correction, a disposition that names that commit"
+            ) in " ".join(refused.stderr.split())
+    tree = corrected_elsewhere["tree"]
+    again = {**addressed("N1", tree), "why": "Carried by the commit round 2 read.",
+             "revision": {"tree": tree, "secondary": [third]}}
+    first = scratch.show(project["checkout"], project["task"])
+    first_digest = sha256(next(Path(item["path"]) for item in first["files"]
+                               if item["name"] == "review-impl-1.json").read_bytes()).hexdigest()
+    dispose(scratch, project, {"digest": first_digest}, [again], name="again.json")
+    assert digest and verdict_note(scratch, project).returncode == 0
 
 
 def test_a_later_round_of_the_primary_alone_does_not_cover_a_secondary_correction(scratch, project,
