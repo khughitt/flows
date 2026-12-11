@@ -180,7 +180,13 @@ with `bin/flow-graph skill --flow skills/flow`.
 `sha256_ranking_v1` and writes one receipt outside the covered tree. It compares
 the requested `--head-tree` with the current covered fingerprint, including
 uncommitted covered content. A mismatch refuses the run. Selection considers
-regular-file blobs and, by default, guards on lines changed since the base.
+regular-file blobs and, by default, guards changed since the base. The pool rule
+`ast_if_guard_disable_v2` takes every `if`/`elif` guard, its condition on one
+line or several. A mutant replaces the whole condition with `False`, rewriting
+the lines from the `if` through the condition's last line. A guard counts as
+changed when any of those lines is an added line. Its `mutation.before` and
+`after` join those lines. Receipts written before multi-line guards entered
+the pool name `ast_if_guard_disable_v1`.
 
 The runner builds a pristine template from literal Git blobs, modes, symlinks
 and verified local submodule pins. Git archive substitutions, checkout filters,
@@ -319,7 +325,7 @@ digest matches the launch mapping.
   "mechanism": "randomized_sample",
   "pool": {
     "kind": "guard_mutations",
-    "rule": "ast_if_guard_disable_v1: single-line Python AST if/elif guard condition replaced with False",
+    "rule": "ast_if_guard_disable_v2: Python AST if/elif guard condition (single- or multi-line) replaced with False",
     "ordered_candidates": [
       "guard.py:2:flag"
     ],
