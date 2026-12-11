@@ -828,15 +828,27 @@ decision finding. A delegated decision needs a user-decider finding with no huma
 decision in an earlier set or earlier in the document, and gives no `round`; a
 reviewer's delegated adoption gives the `round` of an accepting review of the same
 kind that bound the same repository, path and blob. Words that are exactly one of a
-finding's option ids fix the event's choice to that id. A cited `task_decision` must be
+finding's option ids fix the event's choice to that id. A disposition whose `choice`
+differs from the decision in force on its finding (the latest human decision, otherwise
+the latest delegated one, over the review's stored sets and the document's earlier
+events) is refused with the choice to record, so a `decided` disposition after a ruling
+repeats the ruling's choice exactly. A disposition without a `choice`, or one recorded
+before any decision, is not compared. A cited `task_decision` must be
 a decision of the same task answered by the user, or by the delegate under the same
 grant: a question reply or a suggestion accepted or declined for a decision, an
 approval accepted for an adoption, whose pin names the adopted revision (by sha256
 with the repository-relative path, or for a records file the path without its
 `<prefix>/`; or by commit with the same path holding the adopted blob). Its answer is
-the quote: the event's words and time are the resolution's text and time. It binds every
+the quote: the event's words and time are the resolution's text and time. A decision
+event never cites an approval, however it was answered: an approval adopts a revision and
+does not rule a finding. The finding is asked as its own `question` decision (`tasks
+decision open <task> --kind question --origin workflow --text "<question>"`) and its
+reply is cited; the refusal names that route, and every other refused pairing says what
+the event may cite. It binds every
 file revision as `record` does and every tree revision to the working fingerprint, with
-its `secondary` commits, and
+its `secondary` commits; an event without a `revision` binds nothing, so a ruling whose
+disposition names no correction in the tree is recorded for an older round from any
+checkout. It
 publishes `review-<kind>-<n>-decisions-<k>.json` with `review decisions: <kind> round
 <n> set <k> — <type> <count>, …; by: <label>` (delegated events counted apart, as
 `delegated decision` and `delegated adoption`), a note obs does not count as a round.
@@ -849,7 +861,8 @@ the gate: each round's status (recorded, human gate, note only, pre-cutover gate
 verdict, or damage), the adoptions recorded against it (`adoptions`, findings or not),
 each finding's events in note order, its authority kept apart from its latest outcome,
 conflicts with the decision in force (the latest human one, otherwise the latest
-delegated one), and later rounds' rechecks. The authority is the first that applies:
+delegated one; `decide` refuses to add one, and a stored one stays listed),
+and later rounds' rechecks. The authority is the first that applies:
 `human` (the latest human decision); `adopted` (a later human adoption of the exact
 repository, path and blob a disposition names, through `decide` or a typed gate's
 marker); `delegated` (the latest delegated decision); `delegated-adoption` (a later

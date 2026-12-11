@@ -20,10 +20,27 @@ CITABLE = {
     "adoption": {("approval", "accept")},
 }
 EVENT_NAMES = {"decision": "a decision event", "adoption": "an adoption"}
+MAY_CITE = {
+    "decision": "a decision event cites a question's reply or a suggestion's accept or decline",
+    "adoption": "an adoption cites an accepted approval",
+}
+QUESTION_ROUTE = (
+    "an approval adopts a revision and does not rule a finding; ask the finding as a question decision "
+    '(`tasks decision open <task> --kind question --origin workflow --text "<question>"`) and cite its reply'
+)
 
 
 def _instant(value):
     return datetime.fromisoformat(value.upper())
+
+
+def _not_citable(event_type, kind, answer, label, cited):
+    """The refusal for an answer the event may not cite, naming what it may: an approval never
+    rules a finding, however it was answered (gate approvals design, section 1)."""
+    refused = f"{label}: {EVENT_NAMES[event_type]} cannot cite {kind} decision {cited}"
+    if event_type == "decision" and kind == "approval":
+        return f"{refused}: {QUESTION_ROUTE}"
+    return f"{refused} resolved by {answer}; {MAY_CITE[event_type]}"
 
 
 def _quote(event, resolution, label, cited):
@@ -105,8 +122,7 @@ def check_citations(events: list[dict], decisions: list[dict],
         if answer == "withdraw":
             raise ContractError(f"{label}: tasks decision {cited} was withdrawn, not answered")
         if (kind, answer) not in CITABLE[event["type"]]:
-            raise ContractError(f"{label}: {EVENT_NAMES[event['type']]} cannot cite {kind} decision {cited} "
-                                f"resolved by {answer}")
+            raise ContractError(_not_citable(event["type"], kind, answer, label, cited))
         _quote(event, resolution, label, cited)
         _decider(event, decision, resolution, label, cited)
         if event["type"] == "adoption":

@@ -5,12 +5,12 @@ import json
 
 import pytest
 
-from flows.review.contracts import validate_stored_decisions
-from flows.review.decisions import decisions_note
+from flows.review.contracts import ContractError, validate_stored_decisions
+from flows.review.decisions import DecisionSet, check_decisions, decisions_note
 from review_fixtures import (
-    GRANT, HUMAN, ROUTES_PINNED, ROUTES_SECONDARY, SPEC, attached, decide, decisions, delegated, file_ref, findings,
-    notes, pointer_of, proc_lock_waiters, record, secondary_commit, secondary_project, session, tree_of, wait_until,
-    write_input,
+    GRANT, HUMAN, ROUTES_DECIDED_TREE, ROUTES_PINNED, ROUTES_SECONDARY, SPEC, attached, decide, decisions, delegated,
+    file_ref, findings, notes, pointer_of, proc_lock_waiters, record, secondary_commit, secondary_project, session,
+    tree_of, wait_until, write_input,
 )
 
 
@@ -115,6 +115,7 @@ def test_tree_revisions_must_be_the_working_fingerprint(scratch, project):
     stale = {**document, "events": [{**document["events"][0], "why": "Fixed again."}]}
     refused = decide(scratch, project, "impl", 1, stale, "stale.json")
     assert refused.returncode == 1 and "fingerprint" in refused.stderr
+    assert refused.stderr.rstrip().endswith(f"This decisions set was never recorded: {ROUTES_DECIDED_TREE}")
 
 
 def test_a_disposition_names_the_corrected_secondary_commit(scratch, project):
@@ -323,6 +324,110 @@ def test_words_that_name_an_option_fix_the_choice(scratch, project, settlement):
     digest = record(scratch, project)
     event = {"type": "decision", "finding": "N2", "choice": "A", **settlement()}
     refused(scratch, project, 1, decisions(project, "spec", 1, digest, [event]), "name option B")
+
+
+# --- a disposition's choice against the decision in force ---------------------------------
+
+RULED = {"type": "decision", "finding": "N2", "choice": "B", "human": {**HUMAN, "words": "B"}}
+RULED_A = {**RULED, "choice": "A", "human": {**HUMAN, "words": "A"}}
+WHOLE_ANSWER = "Freeze the names before the base; not at planning.\nKeep the \"mapping\"."
+RULED_IN_WORDS = {**RULED, "choice": WHOLE_ANSWER, "human": {**HUMAN, "words": WHOLE_ANSWER}}
+CONTRADICTS_THE_USER = 'N2: this disposition names choice A, but the user chose B; record choice "B"'
+
+
+def disposition(choice=None, outcome="decided", finding="N2"):
+    event = {"type": "disposition", "finding": finding, "outcome": outcome, "why": "Planned it."}
+    return event if choice is None else {**event, "choice": choice}
+
+
+def stored_set(events, number=1, kind="spec", n=1):
+    return DecisionSet(kind, n, number, b"", {"events": events}, number)
+
+
+def judge(events, stored=(), kind="spec"):
+    """`check_decisions` on one document for round 1, after the stored sets given as event lists
+    (numbered in order) or as sets of any review."""
+    review = {"task": "fixture-0000aa", "round": 1, "artifact": {"kind": kind},
+              "findings": [*findings(), AUTHOR_FINDING]}
+    sets = [s if isinstance(s, DecisionSet) else stored_set(s, number, kind) for number, s in enumerate(stored, 1)]
+    check_decisions({"review": {"kind": kind, "round": 1}, "events": events}, review, sets)
+
+
+@pytest.mark.parametrize("events, stored, message", [
+    ([RULED, disposition("A")], [], CONTRADICTS_THE_USER),
+    ([disposition("A")], [[RULED]], CONTRADICTS_THE_USER),
+    ([disposition("A", outcome="addressed")], [[RULED]], CONTRADICTS_THE_USER),
+    ([disposition("B"), disposition("A")], [[RULED]], CONTRADICTS_THE_USER),
+    ([disposition("A")], [[RULED, disposition("A")]], CONTRADICTS_THE_USER),
+    ([by_delegate(), disposition("A")], [],
+     'N2: this disposition names choice A, but the reviewer chose B; record choice "B"'),
+    ([disposition("A")], [[by_delegate(decider="agent", session="codex:agent")]],
+     'N2: this disposition names choice A, but the agent chose B; record choice "B"'),
+    ([disposition("B")], [[by_delegate()], [RULED_A]],
+     'N2: this disposition names choice B, but the user chose A; record choice "A"'),
+    ([disposition("B")], [[RULED], [RULED_A]],
+     'N2: this disposition names choice B, but the user chose A; record choice "A"'),
+    ([RULED_IN_WORDS, disposition("B")], [],
+     f"N2: this disposition names choice B, but the user chose {WHOLE_ANSWER}; record choice "
+     '"Freeze the names before the base; not at planning.\\nKeep the \\"mapping\\"."'),
+])
+def test_a_disposition_that_contradicts_the_decision_in_force_is_refused(events, stored, message):
+    for kind in ("spec", "impl"):
+        with pytest.raises(ContractError) as refusal:
+            judge(events, stored, kind)
+        assert str(refusal.value) == message
+
+
+@pytest.mark.parametrize("events, stored", [
+    ([RULED, disposition("B")], []),
+    ([disposition("B")], [[RULED]]),
+    ([RULED, disposition(outcome="addressed")], []),
+    ([disposition(outcome="addressed")], [[RULED]]),
+    ([disposition("A")], []),
+    ([disposition("A")], [[disposition("C")]]),
+    ([disposition("A"), RULED], []),
+    ([disposition("B")], [[RULED, disposition("A")]]),
+    ([disposition("A")], [[RULED], [RULED_A]]),
+    ([RULED, disposition("--fast", finding="N3")], []),
+    ([disposition("A")], [stored_set([RULED], kind="impl"), stored_set([RULED], n=2)]),
+    ([RULED_IN_WORDS, disposition(WHOLE_ANSWER)], []),
+])
+def test_a_disposition_that_agrees_with_or_precedes_the_decision_is_accepted(events, stored):
+    judge(events, stored)
+
+
+@pytest.mark.parametrize("kind", ["spec", "impl"])
+def test_decide_refuses_a_contradicting_disposition_in_the_rulings_own_document(scratch, project, kind):
+    digest = record(scratch, project, kind)
+    before = notes(scratch, project)
+    result = decide(scratch, project, kind, 1, decisions(project, kind, 1, digest, [RULED, disposition("A")]))
+    assert result.returncode == 1
+    assert result.stderr == f"review: {CONTRADICTS_THE_USER}; decisions not recorded\n"
+    assert notes(scratch, project) == before
+
+
+def test_decide_refuses_a_disposition_that_contradicts_a_stored_ruling(scratch, project):
+    digest = record(scratch, project)
+    assert decide(scratch, project, "spec", 1, decisions(project, "spec", 1, digest, [RULED])).returncode == 0
+    refused(scratch, project, 1, decisions(project, "spec", 1, digest, [disposition("A")]), CONTRADICTS_THE_USER)
+    published(scratch, project, 1, decisions(project, "spec", 1, digest, [disposition("B")]), "disposition 1",
+              "equal.json")
+
+
+def test_decide_refuses_a_ruling_paraphrased_twice_in_one_set(scratch, project):
+    """The shape of the set that prompted the rule: an uncited answer "Approve" read as one
+    choice by the decision event and as another by the disposition beside it."""
+    digest = record(scratch, project, "impl")
+    events = [{"type": "decision", "finding": "N2", "choice": "Settle the names before the base freeze.",
+               "why": "The approval's text asked for it.", "human": {**HUMAN, "words": "Approve"}},
+              disposition("The names stay as committed on the branch.")]
+    before = notes(scratch, project)
+    result = decide(scratch, project, "impl", 1, decisions(project, "impl", 1, digest, events))
+    assert result.returncode == 1
+    assert result.stderr == ("review: N2: this disposition names choice The names stay as committed on the branch., "
+                             "but the user chose Settle the names before the base freeze.; record choice "
+                             '"Settle the names before the base freeze."; decisions not recorded\n')
+    assert notes(scratch, project) == before
 
 
 def test_the_note_counts_delegated_events_apart():

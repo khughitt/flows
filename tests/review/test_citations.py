@@ -71,13 +71,21 @@ def test_a_citation_names_an_answered_decision_of_this_task(scratch, project):
     assert "withdrawn" in outcome(scratch, project, ruling(withdrawn, "B", at), "withdrawn.json")
 
 
+QUESTION_ROUTE = ("an approval adopts a revision and does not rule a finding; ask the finding as a question decision "
+                  '(`tasks decision open <task> --kind question --origin workflow --text "<question>"`) and cite '
+                  "its reply")
+A_DECISION_CITES = "; a decision event cites a question's reply or a suggestion's accept or decline"
+AN_ADOPTION_CITES = "; an adoption cites an accepted approval"
+
+
 @pytest.mark.parametrize("kind, flag, cited_by, message", [
     ("suggestion", "--accept", "decision", RECORDED),
     ("suggestion", "--decline", "decision", RECORDED),
-    ("approval", "--accept", "decision", "a decision event cannot cite approval decision"),
-    ("question", "--reply", "adoption", "an adoption cannot cite question decision"),
-    ("approval", "--decline", "adoption", "resolved by decline"),
-    ("drop", "--decline", "decision", "a decision event cannot cite drop decision"),
+    ("approval", "--accept", "decision", QUESTION_ROUTE),
+    ("approval", "--decline", "decision", QUESTION_ROUTE),
+    ("question", "--reply", "adoption", "resolved by reply" + AN_ADOPTION_CITES),
+    ("approval", "--decline", "adoption", "resolved by decline" + AN_ADOPTION_CITES),
+    ("drop", "--decline", "decision", "resolved by decline" + A_DECISION_CITES),
 ])
 def test_each_event_cites_only_its_kind_of_answer(scratch, project, kind, flag, cited_by, message):
     spec = file_ref(project["spec"], SPEC)
@@ -183,6 +191,28 @@ def test_a_delegated_event_cites_the_delegates_answer_under_the_same_grant():
 def test_who_decided_must_agree_with_the_answer(event, tasks_decisions, message):
     with pytest.raises(ContractError, match=message):
         check(event, tasks_decisions)
+
+
+def cited_by_the_user(event_type="decision"):
+    settled = {"task_decision": ID, "human": {"words": "B", "message": "m", "at": RESOLVED_AT}}
+    if event_type == "decision":
+        return {"type": "decision", "finding": "N2", "choice": "B", **settled}
+    return {"type": "adoption", "revision": {"path": "fixture/docs/specs/design.md"}, "scope": "approved", **settled}
+
+
+@pytest.mark.parametrize("event, tasks_decisions, message", [
+    (cited_by_the_user(), snapshot(kind="approval", outcome="accept"),
+     f"N2: a decision event cannot cite approval decision {ID}: {QUESTION_ROUTE}"),
+    (cited_by_the_user(), snapshot(kind="drop", outcome="decline"),
+     f"N2: a decision event cannot cite drop decision {ID} resolved by decline{A_DECISION_CITES}"),
+    (cited_by_the_user("adoption"), snapshot(),
+     f"adoption of fixture/docs/specs/design.md: an adoption cannot cite question decision {ID} resolved by "
+     f"reply{AN_ADOPTION_CITES}"),
+])
+def test_a_refused_pairing_says_what_the_event_may_cite(event, tasks_decisions, message):
+    with pytest.raises(ContractError) as refusal:
+        check(event, tasks_decisions)
+    assert str(refusal.value) == message
 
 
 def test_a_human_event_cites_an_answer_with_no_recorded_decider():

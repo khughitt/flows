@@ -19,7 +19,8 @@ ATTEMPTS = 3
 ROUTES = {
     "file": "pin the revision by commit, or decide on the revision as it is now",
     "pinned": "correct the pinned commit and path so they name the decided bytes, or decide on the revision as it is now",
-    "tree": "record the decisions from a checkout whose flow-state fingerprint matches that tree",
+    "tree": ("record the decisions from a checkout whose flow-state fingerprint matches that tree, or omit "
+             "`revision` when the event names no correction in the tree"),
     "secondary": "name a commit that is present in that project's registered code repository",
 }
 

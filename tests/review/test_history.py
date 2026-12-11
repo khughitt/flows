@@ -129,9 +129,9 @@ def test_a_controller_action_after_a_human_choice_keeps_the_human_authority(scra
     assert n2["authority"] == {"kind": "human", "choice": "B", "choice_source": "recorder", "words": HUMAN["words"],
                                "session": HUMAN["session"], "at": HUMAN["at"]}
     assert n2["outcome"]["outcome"] == "addressed" and n2["conflicts"] == []
-    other = decisions(project, "spec", 1, digest, [{"type": "disposition", "finding": "N2", "outcome": "addressed",
-                                                    "choice": "A", "why": "Changed my mind."}])
-    assert decide(scratch, project, "spec", 1, other, "other.json").returncode == 0
+    other = [{"type": "disposition", "finding": "N2", "outcome": "addressed", "choice": "A", "why": "Changed my mind."}]
+    assert decide(scratch, project, "spec", 1, decisions(project, "spec", 1, digest, other), "other.json").returncode == 1
+    attach_decisions(scratch, project, "spec", 1, digest, other, 3)   # a conflict stored before `decide` refused one
     n2 = finding(show_json(scratch, project), "spec", 1, "N2")
     assert n2["authority"]["choice"] == "B"
     assert n2["conflicts"] == [{"set": 3, "choice": "A", "kind": "human", "decided": "B"}]

@@ -119,6 +119,8 @@ PLAN = b"# Plan\n\n### Task 1: Build\n"
 ROUTES_FILE = "pin the reviewed revision by commit, or review the current revision"
 ROUTES_PINNED = "correct the pinned commit and path so they name the"
 ROUTES_TREE = "rerun from a checkout whose flow-state fingerprint matches the reviewed tree"
+ROUTES_DECIDED_TREE = ("record the decisions from a checkout whose flow-state fingerprint matches that tree, or "
+                       "omit `revision` when the event names no correction in the tree")
 ROUTES_SECONDARY = "name a commit that is present in that project's registered code repository"
 
 
