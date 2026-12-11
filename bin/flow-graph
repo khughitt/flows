@@ -652,7 +652,7 @@ def _run_bounded_command(
     timed_out = False
     try:
         if on_started is not None:
-            on_started(t0)
+            on_started(t0, proc.pid)
         stdout, stderr = proc.communicate(timeout=max(0, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
         timed_out = True
@@ -928,7 +928,8 @@ def _phase_filesystem(control, template, phase, command, root, cwd_label, exclud
                     command, root, phase, cwd_label, template, excluded, registration, cache)
                 control.send(("launch", prepared))
                 stage = "verification"
-                control.recv()
+                if not _await_check(control):
+                    return
             probe_source.verify_copy(template, phase / "tree")
         finally:
             probe_source.discard(phase)
@@ -942,11 +943,37 @@ def _phase_filesystem(control, template, phase, command, root, cwd_label, exclud
         control.close()
 
 
+def _await_check(control) -> bool:
+    """Wait for the controller's go-ahead after its check; False when the controller died first.
+
+    The controller sends the check's process group before the go-ahead. A controller killed
+    without cleanup (a caller's SIGKILL) closes its end, so the worker stops that group itself.
+    """
+    group = None
+    try:
+        while (message := control.recv()) is not None:
+            group = message
+    except EOFError:
+        if group is not None:
+            try:
+                os.killpg(group, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        return False
+    return True
+
+
+def _phase_worker(controller, filesystem, *args):
+    # Keep only the worker's end, so the controller's death reads as end of file.
+    controller.close()
+    _phase_filesystem(filesystem, *args)
+
+
 @contextmanager
 def _phase_control(*args):
     ctx = multiprocessing.get_context("fork")
     controller, filesystem = ctx.Pipe()
-    worker = ctx.Process(target=_phase_filesystem, args=(filesystem, *args))
+    worker = ctx.Process(target=_phase_worker, args=(controller, filesystem, *args))
     worker.start()
     filesystem.close()
     try:
@@ -993,8 +1020,14 @@ def _execute_probe_phase(scratch, origin, deadline, kind, subject, command, root
 
             row["stage"] = "child"
             child_started = []
+
+            def on_child(t0, pid):
+                child_started.append(t0)
+                if pid is not None:
+                    control.send(pid)
+
             rc, stdout, stderr, elapsed, timed_out = _run_bounded_command(
-                argv, phase / "tree" / cwd_label, env, deadline, on_started=child_started.append)
+                argv, phase / "tree" / cwd_label, env, deadline, on_started=on_child)
             if child_started:
                 row["child"] = {"start_s": round(max(0, child_started[0] - origin), 3),
                                 "duration_s": elapsed, "exit_code": rc}
