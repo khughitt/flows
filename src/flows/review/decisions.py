@@ -168,12 +168,17 @@ def _check_contradictions(added, stored):
     for fid in dict.fromkeys(event["finding"] for event in added if event["type"] == "disposition"):
         history = [event for event in (*stored, *added) if event.get("finding") == fid]
         for event, in_force in _contradictions(history):
-            if not any(event is new for new in added):
+            position = next((index for index, new in enumerate(added) if new is event), None)
+            if position is None:
                 continue
             who = "user" if "human" in in_force else in_force["delegated"]["decider"]
             chosen = in_force["choice"]
-            raise ContractError(f"{fid}: this disposition names choice {event['choice']}, but the {who} chose "
-                                f"{chosen}; record choice {json.dumps(chosen, ensure_ascii=False)}")
+            refused = f"{fid}: this disposition names choice {event['choice']}, but the {who} chose {chosen}"
+            if any(later["type"] == "decision" and later["finding"] == fid for later in added[position + 1:]):
+                # The choice in force is about to change: copying it would contradict that decision.
+                raise ContractError(f"{refused}, and this document's own decision on {fid} comes after it; "
+                                    "put the decision before the disposition")
+            raise ContractError(f"{refused}; record choice {json.dumps(chosen, ensure_ascii=False)}")
 
 
 def check_decisions(document: dict, record: dict, sets: list[DecisionSet]) -> None:

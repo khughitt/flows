@@ -68,6 +68,9 @@ def test_a_citation_names_an_answered_decision_of_this_task(scratch, project):
     at = "2026-12-06T11:00:00Z"
     assert "not a decision of" in outcome(scratch, project, ruling(MISSING, "B", at))
     assert "still open" in outcome(scratch, project, ruling(opened, "B", at), "open.json")
+    approval = open_decision(scratch, project, "approval", "--artifact-path", "fixture/docs/specs/design.md",
+                             "--artifact-sha256", file_ref(project["spec"], SPEC)["sha256"])
+    assert QUESTION_ROUTE in outcome(scratch, project, ruling(approval, "B", at), "approval.json")
     assert "withdrawn" in outcome(scratch, project, ruling(withdrawn, "B", at), "withdrawn.json")
 
 
@@ -166,6 +169,12 @@ def snapshot(decider=None, grant=GRANT, kind="question", outcome="reply", text="
     return [decision]
 
 
+def still_open(**fields):
+    """The task's decisions with the cited one not yet answered."""
+    decision, = snapshot(**fields)
+    return [{key: value for key, value in decision.items() if key != "resolution"} | {"state": "open"}]
+
+
 def delegated_ruling(**fields):
     return {"type": "decision", "finding": "N2", "choice": "B", "task_decision": ID,
             "delegated": delegated(words="B", at=RESOLVED_AT, **fields)}
@@ -208,6 +217,20 @@ def cited_by_the_user(event_type="decision"):
     (cited_by_the_user("adoption"), snapshot(),
      f"adoption of fixture/docs/specs/design.md: an adoption cannot cite question decision {ID} resolved by "
      f"reply{AN_ADOPTION_CITES}"),
+    (cited_by_the_user(), still_open(kind="approval"),
+     f"N2: a decision event cannot cite approval decision {ID}: {QUESTION_ROUTE}"),
+    (cited_by_the_user(), snapshot(kind="approval", outcome="withdraw"),
+     f"N2: a decision event cannot cite approval decision {ID}: {QUESTION_ROUTE}"),
+    (cited_by_the_user(), still_open(kind="drop"),
+     f"N2: a decision event cannot cite drop decision {ID}{A_DECISION_CITES}"),
+    (cited_by_the_user("adoption"), still_open(),
+     f"adoption of fixture/docs/specs/design.md: an adoption cannot cite question decision {ID}{AN_ADOPTION_CITES}"),
+    (cited_by_the_user("adoption"), snapshot(outcome="withdraw"),
+     f"adoption of fixture/docs/specs/design.md: an adoption cannot cite question decision {ID}{AN_ADOPTION_CITES}"),
+    (cited_by_the_user(), still_open(), f"N2: tasks decision {ID} is still open; cite it once it is answered"),
+    (cited_by_the_user(), snapshot(outcome="withdraw"), f"N2: tasks decision {ID} was withdrawn, not answered"),
+    (cited_by_the_user("adoption"), still_open(kind="approval"),
+     f"adoption of fixture/docs/specs/design.md: tasks decision {ID} is still open; cite it once it is answered"),
 ])
 def test_a_refused_pairing_says_what_the_event_may_cite(event, tasks_decisions, message):
     with pytest.raises(ContractError) as refusal:

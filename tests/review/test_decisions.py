@@ -368,6 +368,14 @@ def judge(events, stored=(), kind="spec"):
     ([disposition("B")], [[RULED], [RULED_A]],
      'N2: this disposition names choice B, but the user chose A; record choice "A"'),
     ([disposition("A")], [[RULED], [by_delegate(choice="A")]], CONTRADICTS_THE_USER),
+    ([disposition("B"), RULED], [[by_delegate(choice="A")]],
+     "N2: this disposition names choice B, but the reviewer chose A, and this document's own decision on N2 comes "
+     "after it; put the decision before the disposition"),
+    ([RULED, disposition("A"), {"type": "decision", "finding": "N3", "choice": "--fast", "human": HUMAN}], [],
+     CONTRADICTS_THE_USER),
+    ([RULED_A, disposition("A"), disposition("B"), RULED], [],
+     "N2: this disposition names choice B, but the user chose A, and this document's own decision on N2 comes "
+     "after it; put the decision before the disposition"),
     ([RULED_IN_WORDS, disposition("B")], [],
      f"N2: this disposition names choice B, but the user chose {WHOLE_ANSWER}; record choice "
      '"Freeze the names before the base; not at planning.\\nKeep the \\"mapping\\"."'),
@@ -390,6 +398,7 @@ def test_a_disposition_that_contradicts_the_decision_in_force_is_refused(events,
     ([disposition("B")], [[RULED, disposition("A")]]),
     ([disposition("A")], [[RULED], [RULED_A]]),
     ([disposition("B")], [[RULED], [by_delegate(choice="A")]]),
+    ([RULED, disposition("B")], [[by_delegate(choice="A")]]),
     ([RULED, disposition("--fast", finding="N3")], []),
     ([disposition("A")], [stored_set([RULED], kind="impl"), stored_set([RULED], n=2)]),
     ([RULED_IN_WORDS, disposition(WHOLE_ANSWER)], []),

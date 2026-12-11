@@ -832,7 +832,8 @@ finding's option ids fix the event's choice to that id. A disposition whose `cho
 differs from the decision in force on its finding (the latest human decision, otherwise
 the latest delegated one, over the review's stored sets and the document's earlier
 events) is refused with the choice to record, so a `decided` disposition after a ruling
-repeats the ruling's choice exactly. A disposition without a `choice`, or one recorded
+repeats the ruling's choice exactly; when the document's own decision on that finding
+comes after the disposition, the refusal says to put the decision first. A disposition without a `choice`, or one recorded
 before any decision, is not compared. A cited `task_decision` must be
 a decision of the same task answered by the user, or by the delegate under the same
 grant: a question reply or a suggestion accepted or declined for a decision, an
@@ -840,11 +841,12 @@ approval accepted for an adoption, whose pin names the adopted revision (by sha2
 with the repository-relative path, or for a records file the path without its
 `<prefix>/`; or by commit with the same path holding the adopted blob). Its answer is
 the quote: the event's words and time are the resolution's text and time. A decision
-event never cites an approval, however it was answered: an approval adopts a revision and
-does not rule a finding. The finding is asked as its own `question` decision (`tasks
+event never cites an approval, whether open, withdrawn or answered: an approval adopts a
+revision and does not rule a finding. The finding is asked as its own `question` decision (`tasks
 decision open <task> --kind question --origin workflow --text "<question>"`) and its
 reply is cited; the refusal names that route, and every other refused pairing says what
-the event may cite. It binds every
+the event may cite. A kind the event can never cite is refused before the open and
+withdrawn checks. It binds every
 file revision as `record` does and every tree revision to the working fingerprint, with
 its `secondary` commits; an event without a `revision` binds nothing, so a ruling whose
 disposition names no correction in the tree is recorded for an older round from any

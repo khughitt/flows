@@ -35,12 +35,14 @@ def _instant(value):
 
 
 def _not_citable(event_type, kind, answer, label, cited):
-    """The refusal for an answer the event may not cite, naming what it may: an approval never
-    rules a finding, however it was answered (gate approvals design, section 1)."""
+    """The refusal for a decision the event may not cite, naming what it may: an approval never
+    rules a finding, whatever its state (gate approvals design, section 1). `answer` is the
+    outcome of an answered decision, None for one still open or withdrawn."""
     refused = f"{label}: {EVENT_NAMES[event_type]} cannot cite {kind} decision {cited}"
     if event_type == "decision" and kind == "approval":
         return f"{refused}: {QUESTION_ROUTE}"
-    return f"{refused} resolved by {answer}; {MAY_CITE[event_type]}"
+    how = f" resolved by {answer}" if answer else ""
+    return f"{refused}{how}; {MAY_CITE[event_type]}"
 
 
 def _quote(event, resolution, label, cited):
@@ -115,10 +117,15 @@ def check_citations(events: list[dict], decisions: list[dict],
         decision = by_id.get(cited)
         if decision is None:
             raise ContractError(f"{label}: tasks decision {cited} is not a decision of this task")
-        resolution = decision.get("resolution")
-        if decision["state"] != "resolved" or resolution is None:
+        kind, resolution = decision["data"]["kind"], decision.get("resolution")
+        answered = decision["state"] == "resolved" and resolution is not None
+        answer = resolution["data"]["outcome"] if answered else None
+        if kind not in {citable for citable, _ in CITABLE[event["type"]]}:
+            # No answer makes this kind citable: say so before asking for one.
+            raise ContractError(_not_citable(event["type"], kind, None if answer == "withdraw" else answer,
+                                             label, cited))
+        if not answered:
             raise ContractError(f"{label}: tasks decision {cited} is still open; cite it once it is answered")
-        kind, answer = decision["data"]["kind"], resolution["data"]["outcome"]
         if answer == "withdraw":
             raise ContractError(f"{label}: tasks decision {cited} was withdrawn, not answered")
         if (kind, answer) not in CITABLE[event["type"]]:
