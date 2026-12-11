@@ -144,15 +144,54 @@ def _check_decision(event, finding, ruled):
         raise ContractError(f"{fid}: the quoted words name option {words.strip()}; record choice {words.strip()}")
 
 
+def _contradictions(events):
+    """Each disposition of one finding whose choice differs from the decision in force when it
+    was recorded, with that decision: the latest human decision, otherwise the latest delegated
+    one. A disposition without a choice, or before any decision, contradicts nothing."""
+    human = delegated = None
+    for event in events:
+        if event["type"] == "decision":
+            if "human" in event:
+                human = event
+            else:
+                delegated = event
+            continue
+        in_force = human or delegated
+        if in_force is not None and "choice" in event and event["choice"] != in_force["choice"]:
+            yield event, in_force
+
+
+def _check_contradictions(added, stored):
+    """A set adds no disposition that contradicts the decision in force, counting the review's
+    stored sets and the document's earlier events; conflicts already stored stay as they are
+    (gate approvals design, section 2)."""
+    for fid in dict.fromkeys(event["finding"] for event in added if event["type"] == "disposition"):
+        history = [event for event in (*stored, *added) if event.get("finding") == fid]
+        for event, in_force in _contradictions(history):
+            position = next((index for index, new in enumerate(added) if new is event), None)
+            if position is None:
+                continue
+            who = "user" if "human" in in_force else in_force["delegated"]["decider"]
+            chosen = in_force["choice"]
+            refused = f"{fid}: this disposition names choice {event['choice']}, but the {who} chose {chosen}"
+            if any(later["type"] == "decision" and later["finding"] == fid for later in added[position + 1:]):
+                # The choice in force is about to change: copying it would contradict that decision.
+                raise ContractError(f"{refused}, and this document's own decision on {fid} comes after it; "
+                                    "put the decision before the disposition")
+            raise ContractError(f"{refused}; record choice {json.dumps(chosen, ensure_ascii=False)}")
+
+
 def check_decisions(document: dict, record: dict, sets: list[DecisionSet]) -> None:
     """The rules a schema cannot state: every event names a finding of this review, an owner
-    only on a deferral, a decision or `decided` only on a decision finding, and the rules of
-    delegation (design section 2, rules 1, 2, 4 and 6). `sets` are the review's stored sets."""
+    only on a deferral, a decision or `decided` only on a decision finding, the rules of
+    delegation (design section 2, rules 1, 2, 4 and 6), and no disposition that contradicts
+    the decision in force. `sets` are the task's stored sets; this review's are read."""
     findings = {f["id"]: f for f in record["findings"]}
     review = document["review"]
-    ruled = {event["finding"] for decision_set in sets
-             if (decision_set.kind, decision_set.round) == (review["kind"], review["round"])
-             for event in decision_set.document["events"] if event["type"] == "decision" and "human" in event}
+    stored = [event for decision_set in sets
+              if (decision_set.kind, decision_set.round) == (review["kind"], review["round"])
+              for event in decision_set.document["events"]]
+    ruled = {event["finding"] for event in stored if event["type"] == "decision" and "human" in event}
     for event in document["events"]:
         if event["type"] == "adoption":
             _check_adoption(event)
@@ -168,6 +207,7 @@ def check_decisions(document: dict, record: dict, sets: list[DecisionSet]) -> No
             raise ContractError(f"{event['finding']} is a defect; only a decision finding is decided")
         if event["type"] == "decision":
             _check_decision(event, finding, ruled)
+    _check_contradictions(document["events"], stored)
 
 
 def check_adoption_rounds(events: list[dict], kind: str, reviews: list[rounds.StoredReview]) -> None:
@@ -347,22 +387,14 @@ def _outcome(events):
 
 
 def _conflicts(events):
-    """Dispositions whose choice differs from the decision in force when they were recorded:
-    the latest human decision, otherwise the latest delegated one."""
-    conflicts, human, delegated = [], None, None
-    for _, event in events:
-        if event["type"] == "decision":
-            if "human" in event:
-                human = event
-            else:
-                delegated = event
-            continue
-        in_force = human or delegated
-        if in_force is None or "choice" not in event or event["choice"] == in_force["choice"]:
-            continue
-        conflict = {"set": event["set"], "choice": event["choice"], "kind": "human" if human else "delegated",
+    """One finding's stored dispositions that contradict the decision in force when they were
+    recorded, as `show` lists them."""
+    conflicts = []
+    for event, in_force in _contradictions(event for _, event in events):
+        by_user = "human" in in_force
+        conflict = {"set": event["set"], "choice": event["choice"], "kind": "human" if by_user else "delegated",
                     "decided": in_force["choice"]}
-        if not human:
+        if not by_user:
             conflict.update(decider=in_force["delegated"]["decider"], grant=in_force["delegated"]["grant"])
         conflicts.append(conflict)
     return conflicts

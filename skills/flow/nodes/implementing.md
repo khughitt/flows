@@ -64,6 +64,42 @@ new round; finish an earlier-procedure window under that procedure.
    finding records the person's own ruling, their words as the choice or the
    option id they name. A delegated decision or your reading of their words
    does not pass the gate.
+   - *Ask.* A user-decided finding is its own `question` decision (`tasks
+     decision open <id> --kind question --origin workflow --text
+     "<question>"`): the finding's question and, when it has options, their
+     ids. An approval's accept never rules a finding, and `decide` refuses a
+     decision event that cites one. When the task also needs an approval,
+     open both and ask them in one message, to be answered in one stop.
+   - *Premise.* When the artifact to approve depends on the ruling, prepare
+     it on a stated premise and name that premise in the approval's text:
+     one of the finding's own options, or for a finding without options an
+     answer to its question written out in full. When no premise can be
+     stated, get the ruling first and prepare the artifact on it.
+   - *Ruling.* A reply is the finding's ruling only when it answers the
+     finding's question. An exact quote shows who said the words, not that
+     they answer the finding. A reply about another subject leaves the
+     question open: ask it again with the finding's question and options.
+     Store the ruling before the acceptance, as the reply verbatim with
+     nothing appended (the entry records who answered and when); a reply
+     that is exactly an option id fixes the choice to that id.
+   - *Hold.* The step the approval grants waits while a ruling its artifact
+     depends on is missing or differs from the stated premise. A bare
+     accept with the finding unanswered is stored, and the step waits for
+     the ruling. A differing ruling, given with or after the accept, fails
+     the premise. With the approval still open, do not store the accept:
+     withdraw the approval with the reason, revise the artifact and open a
+     new approval on the new pin. An approval already accepted (stored
+     before the ruling, or answered from another surface) stays as recorded
+     against its pin, since tasks withdraws only an open decision: note on
+     the task that its premise failed and why, revise the artifact and open
+     a new approval on the new pin. The step waits for that one.
+   - *Record.* A human decision event that cites the question
+     (`task_decision`; its `words` and `at` are the reply's text and time),
+     then a `decided` disposition whose `choice` repeats the ruling's
+     exactly: `decide` refuses a disposition that contradicts the decision
+     in force and prints the choice to copy. Omit `revision` unless a
+     correction in the tree answers the finding; without one the set
+     records for an older round from any checkout.
 5. **Derive.** It needs every active round's record and dispositions and a
    latest review on the current fingerprint:
 

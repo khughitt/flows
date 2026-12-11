@@ -74,6 +74,13 @@ def dispose(scratch, project, reviewed, events=None, n=1, name="decisions.json")
     assert result.returncode == 0, result.stderr
 
 
+def ruled_last(events):
+    """The same events with the user's ruling after every disposition: `decide` refuses a
+    disposition that contradicts a ruling already in force, so the gate's own comparison is
+    reached only by one written before the user ruled."""
+    return sorted(events, key=lambda event: event["type"] == "decision")
+
+
 def accept(scratch, project, name="accept.json"):
     return record(scratch, project, "impl", verdict="accept", findings=[], prior=[], name=name,
                   env=scratch.reviewer(session(2)))
@@ -177,7 +184,7 @@ def test_an_older_gate_window_is_ignored(scratch, project):
 
 @pytest.mark.parametrize("events, message", [
     (lambda r: [e for e in r["events"] if e["type"] != "decision"], "N2 needs the user's decision"),
-    (lambda r: [*r["events"][:3], addressed("N2", r["tree"], choice="A"), *r["events"][4:]], "choice A"),
+    (lambda r: ruled_last([*r["events"][:3], addressed("N2", r["tree"], choice="A"), *r["events"][4:]]), "choice A"),
     (lambda r: [*r["events"][:1], {**r["events"][1], "outcome": "rejected"}, *r["events"][2:]], "rejected"),
     (lambda r: [e for e in r["events"] if e["type"] != "decision" and e.get("finding") != "N2"]
      + [{"type": "disposition", "finding": "N2", "outcome": "decided", "choice": "B", "why": "Five."}],
@@ -197,7 +204,7 @@ def test_dispositions_the_gate_refuses(scratch, project, reviewed, events, messa
 
 def test_disagreement_names_both_choices(scratch, project, reviewed):
     events = [*reviewed["events"][:3], addressed("N2", reviewed["tree"], choice="A"), *reviewed["events"][4:]]
-    dispose(scratch, project, reviewed, events)
+    dispose(scratch, project, reviewed, ruled_last(events))
     accept(scratch, project)
     refused = verdict_note(scratch, project)
     assert "choice A" in refused.stderr and "human chose B" in refused.stderr
@@ -421,7 +428,7 @@ def test_the_recorders_reading_of_the_users_words_is_not_the_users_choice(scratc
     events = [{"type": "decision", "finding": "N2", "choice": "A", "human": {**HUMAN, "words": words}},
               *[addressed("N2", reviewed["tree"], choice=disposed) if e.get("finding") == "N2" else e
                 for e in without_decision(reviewed)]]
-    dispose(scratch, project, reviewed, events)
+    dispose(scratch, project, reviewed, ruled_last(events))
     accept(scratch, project)
     refused = verdict_note(scratch, project)
     assert refused.returncode == 1
@@ -479,10 +486,23 @@ def test_a_decided_decision_must_match_the_humans_choice(scratch, project, revie
     events = [*reviewed["events"][:3],
               {"type": "disposition", "finding": "N2", "outcome": "decided", "choice": "A", "why": "Three."},
               *reviewed["events"][4:]]
-    dispose(scratch, project, reviewed, events)
+    dispose(scratch, project, reviewed, ruled_last(events))
     accept(scratch, project)
     refused = verdict_note(scratch, project)
     assert refused.returncode == 1 and "but the human chose B" in refused.stderr, refused.stderr
+
+
+def test_a_ruling_without_a_revision_is_recorded_for_an_older_round_after_the_tree_moved(scratch, project, reviewed):
+    dispose(scratch, project, reviewed, [e for e in reviewed["events"] if e.get("finding") != "N2"])
+    fix(project, "print('moved on')\n")
+    accept(scratch, project)
+    assert tree_of(scratch, project["checkout"]) != reviewed["tree"]
+    ruling = [reviewed["events"][0],
+              {"type": "disposition", "finding": "N2", "outcome": "decided", "choice": "B", "why": "Five."}]
+    dispose(scratch, project, reviewed, ruling, name="ruling.json")
+    result = verdict_note(scratch, project)
+    assert result.returncode == 0, result.stderr
+    assert "important addressed 1/N2 Which retry bound" in notes(scratch, project)[-1]
 
 
 def test_a_refused_decision_finding_names_decided_as_a_way_through(scratch, project):
