@@ -371,6 +371,7 @@ def judge(events, stored=(), kind="spec"):
     ([disposition("B"), RULED], [[by_delegate(choice="A")]],
      "N2: this disposition names choice B, but the reviewer chose A, and this document's own decision on N2 comes "
      "after it; put the decision before the disposition"),
+    ([RULED, disposition("A"), disposition("B")], [], CONTRADICTS_THE_USER),
     ([RULED, disposition("A"), {"type": "decision", "finding": "N3", "choice": "--fast", "human": HUMAN}], [],
      CONTRADICTS_THE_USER),
     ([RULED_A, disposition("A"), disposition("B"), RULED], [],
