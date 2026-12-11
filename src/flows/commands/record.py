@@ -9,7 +9,9 @@ import tempfile
 from flows import flow_state, task_records
 from flows.commands.refusal import Refusal, Usage
 from flows.review import dispatch, identity, render, rounds
-from flows.review.artifacts import BindingError, StaleTree, bind_relayed, bind_revision, refuse_input_in_tree
+from flows.review.artifacts import (
+    BindingError, SecondaryError, StaleTree, bind_relayed, bind_revision, refuse_input_in_tree,
+)
 from flows.review.contracts import ContractError, encode, parse_review, validate_stored_review
 
 __all__ = ["ATTEMPTS", "RejectedReview", "record"]
@@ -24,6 +26,7 @@ ROUTES = {
     "pinned": "correct the pinned commit and path so they name the reviewed bytes, or review the current revision",
     "impl": "rerun from a checkout whose flow-state fingerprint matches the reviewed tree, "
             "if that tree can be reproduced, or review the current tree",
+    "secondary": "name a commit that is present in that project's registered code repository",
 }
 OVERRIDE = re.compile(r"arm: \S+ (?:—|–|--|-) override: .+$")
 SIBLINGS = ("sibling Claude subagents share their parent's session, so a second review of one "
@@ -92,13 +95,11 @@ def _bind(task_id, kind, ref, checkout, relay):
         refusal = RejectedReview if isinstance(error, StaleTree) else Refusal
         if relay is not None:
             route = "use the locally available reviewed commit in the active task checkout"
+        elif isinstance(error, SecondaryError):
+            route = ROUTES["secondary"]
         else:
             route = ROUTES["impl" if kind == "impl" else "pinned" if "commit" in ref else "file"]
         raise refusal(f"{error}. This review was never recorded: {route}") from error
-
-
-def _revision(bound):
-    return (bound["tree"],) if "tree" in bound else (bound["repository"], bound["path"], bound["blob"])
 
 
 def _refuse_duplicate(stored, bound, reviewer):
@@ -106,7 +107,7 @@ def _refuse_duplicate(stored, bound, reviewer):
     if session is None:
         return
     for review in stored:
-        if review.session == session and review.revision == _revision(bound):
+        if review.session == session and review.revision == rounds.revision_key(bound):
             why = f"; {SIBLINGS}" if reviewer["harness"] == "claude-code" else ""
             raise RejectedReview(f"{session} already recorded {render.address(review.document)} for this revision "
                           f"with different input; review not recorded{why}")
@@ -133,7 +134,7 @@ def _refuse_note_only(task_id, show):
 
 def _stored_ref(submitted, bound):
     if "tree" in bound:
-        return {"tree": bound["tree"]}
+        return bound
     return {**submitted, "path": bound["path"], "repository": bound["repository"], "blob": bound["blob"]}
 
 
@@ -159,8 +160,7 @@ def _marker(document, bound):
     writer = {"command": "review", "input_sha256": document["input_sha256"]}
     if "session" in document["reviewer"]:
         writer["session"] = document["reviewer"]["session"]
-    artifact = {"tree": bound["tree"]} if "tree" in bound else {
-        key: bound[key] for key in ("repository", "path", "blob")}
+    artifact = bound if "tree" in bound else {key: bound[key] for key in ("repository", "path", "blob")}
     return rounds.reservation(document["task"], document["artifact"]["kind"], document["round"], writer, artifact)
 
 

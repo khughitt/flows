@@ -9,8 +9,8 @@ from flows.review.contracts import ContractError, validate_stored_review
 
 __all__ = [
     "StoredReview", "active_impl_rounds", "changes_round", "gate_binding", "gate_opened", "gate_round",
-    "ledger_positions", "markers", "note_only_impl_round", "reservation", "review_note_round", "round_reserved",
-    "stored_reviews",
+    "ledger_positions", "markers", "note_only_impl_round", "reservation", "review_note_round", "revision_key",
+    "round_reserved", "stored_reviews",
 ]
 
 REVIEW_NOTE = re.compile(r"review: (spec|plan|impl) round ([1-9]\d*) — ")
@@ -116,6 +116,15 @@ def round_reserved(show: dict, kind: str) -> int:
     return best
 
 
+def revision_key(ref: dict) -> tuple:
+    """What makes two bound revisions the same one: a file's repository, path and blob; an
+    implementation's covered tree with each secondary repository's covered tree."""
+    if "tree" not in ref:
+        return (ref["repository"], ref["path"], ref["blob"])
+    secondary = sorted((entry["repository"], entry["tree"]) for entry in ref.get("secondary", []))
+    return (ref["tree"], *secondary)
+
+
 class StoredReview:
     """One attached review record: its round, exact bytes and validated document."""
 
@@ -130,8 +139,7 @@ class StoredReview:
 
     @property
     def revision(self):
-        ref = self.document["artifact"]["ref"]
-        return (ref["tree"],) if "tree" in ref else (ref["repository"], ref["path"], ref["blob"])
+        return revision_key(self.document["artifact"]["ref"])
 
 
 def stored_reviews(show: dict, kind: str) -> list[StoredReview]:

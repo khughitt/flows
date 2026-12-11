@@ -68,6 +68,8 @@ def _revision(record):
     ref = record["artifact"]["ref"]
     if "tree" in ref:
         lines = [f"- Implementation tree `{ref['tree']}` (flow-state fingerprint)"]
+        lines += [f"- Secondary repository {entry['repository']} at commit `{entry['commit']}` "
+                  f"(covered tree `{entry['tree']}`)" for entry in ref.get("secondary", [])]
     else:
         lines = [f"- {record['artifact']['kind'].capitalize()} `{ref['path']}` in {ref['repository']}",
                  f"- SHA-256 `{ref['sha256']}`, Git blob `{ref['blob']}`"]
@@ -176,7 +178,9 @@ def render_report(record: dict) -> str:
 
 def _where(revision):
     if "tree" in revision:
-        return f"tree {revision['tree']}"
+        secondary = "".join(f" with {entry['repository']} commit {entry['commit']} tree {entry['tree']}"
+                            for entry in revision.get("secondary", []))
+        return f"tree {revision['tree']}{secondary}"
     return f"{revision['repository']} {revision['path']} blob {revision['blob']}"
 
 

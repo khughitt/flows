@@ -10,8 +10,8 @@ import tempfile
 
 from flows import covered_tree, flow_state
 
-__all__ = ["BindingError", "StaleTree", "bind_live_file", "bind_relayed", "bind_revision", "blob_at",
-           "refuse_input_in_tree"]
+__all__ = ["BindingError", "SecondaryError", "StaleTree", "bind_live_file", "bind_relayed", "bind_revision",
+           "bind_secondary", "blob_at", "refuse_input_in_tree"]
 
 
 class BindingError(ValueError):
@@ -20,6 +20,10 @@ class BindingError(ValueError):
 
 class StaleTree(BindingError):
     """The current covered tree differs from the reviewed tree."""
+
+
+class SecondaryError(BindingError):
+    """A secondary repository's commit cannot be bound to a covered tree."""
 
 
 def _run(cwd, *args, data=None):
@@ -152,18 +156,33 @@ def _historical_file(directory, path, commit, checkout):
     return {"repository": repository, "path": relative, "blob": _blob(root, data)}, data
 
 
-def bind_relayed(task_id: str, commit: str, checkout: Path) -> dict:
-    """Bind an evidenced commit to the covered tree in the task's own code repository."""
-    if not re.fullmatch(r"[0-9a-f]{40}", commit):
-        raise BindingError("expected a full reviewed commit ID")
-
-    # Use the checkout's Git metadata and local objects even when invoked from a hook.
+def _local_objects_environment():
+    """Git reads the named checkout's own metadata and local objects, even when invoked from a
+    hook: no inherited repository, replacement object or transport."""
     env = dict(os.environ)
     for name in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
                  "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE"):
         env.pop(name, None)
     # Older Git ignores the lazy-fetch hint. An empty allowlist still denies every transport.
     env.update(GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
+    return env
+
+
+def _commit_tree(root, project, commit, env):
+    """The covered tree of a local commit in `project`'s repository at `root`."""
+    if covered_tree.git(root, "cat-file", "-t", commit, env=env) != "commit":
+        raise BindingError(f"{commit} is not a commit")
+    with tempfile.TemporaryDirectory() as directory:
+        env = {**env, "GIT_INDEX_FILE": str(Path(directory) / "index")}
+        covered_tree.git(root, "read-tree", commit, env=env)
+        return covered_tree.write_index_tree(root, covered_tree.exclusions(project["kind"]), env)
+
+
+def bind_relayed(task_id: str, commit: str, checkout: Path) -> dict:
+    """Bind an evidenced commit to the covered tree in the task's own code repository."""
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise BindingError("expected a full reviewed commit ID")
+    env = _local_objects_environment()
     try:
         root = Path(covered_tree.git(checkout, "rev-parse", "--show-toplevel", env=env))
         project = _project(root, checkout)
@@ -174,17 +193,42 @@ def bind_relayed(task_id: str, commit: str, checkout: Path) -> dict:
         expected = Path(covered_tree.git(Path(project["checkout"]), *common_dir, env=env)).resolve()
         if actual != expected:
             raise BindingError(f"{root} is not a checkout of the registered code repository for {task_id}")
-        if covered_tree.git(root, "cat-file", "-t", commit, env=env) != "commit":
-            raise BindingError(f"{commit} is not a commit")
-        with tempfile.TemporaryDirectory() as directory:
-            env["GIT_INDEX_FILE"] = str(Path(directory) / "index")
-            covered_tree.git(root, "read-tree", commit, env=env)
-            paths = covered_tree.exclusions(project["kind"])
-            return {"tree": covered_tree.write_index_tree(root, paths, env)}
+        return {"tree": _commit_tree(root, project, commit, env)}
     except subprocess.CalledProcessError as error:
         raise BindingError(f"cannot fingerprint reviewed commit {commit} in {checkout}: {error.stderr.strip()}") from error
     except (OSError, KeyError, TypeError) as error:
         raise BindingError(f"cannot fingerprint reviewed commit {commit} in {checkout}: {error}") from error
+
+
+def _bind_secondary_entry(task_id, entry, checkout, env):
+    repository, commit = entry["repository"], entry["commit"]
+    prefix = repository.partition(":")[0]
+    if prefix == task_id.rsplit("-", 1)[0]:
+        raise BindingError("that is the task's own project, whose revision is the primary tree")
+    root = _resolve(prefix, checkout).get("root")
+    if not root:
+        raise BindingError(f"project {prefix} has no registered code checkout")
+    root = Path(root)
+    project = _project(root, checkout)
+    if project["prefix"] != prefix:
+        raise BindingError(f"{root} is registered to project {project['prefix']}")
+    return {"repository": repository, "commit": commit, "tree": _commit_tree(root, project, commit, env)}
+
+
+def bind_secondary(task_id: str, entries: list[dict], checkout: Path) -> list[dict]:
+    """Bind each secondary entry (`<prefix>:code` and a full commit) to the covered tree of that
+    commit in the project's registered code repository, from its local objects; in repository order."""
+    env = _local_objects_environment()
+    bound = []
+    for entry in sorted(entries, key=lambda entry: entry["repository"]):
+        where = f"secondary {entry['repository']} at {entry['commit']}"
+        try:
+            bound.append(_bind_secondary_entry(task_id, entry, checkout, env))
+        except subprocess.CalledProcessError as error:
+            raise SecondaryError(f"{where}: {error.stderr.strip()}") from error
+        except (BindingError, OSError, KeyError, TypeError, ValueError) as error:
+            raise SecondaryError(f"{where}: {error}") from error
+    return bound
 
 
 def refuse_input_in_tree(file: Path, checkout: Path) -> None:
@@ -212,7 +256,9 @@ def bind_revision(task_id: str, kind: str, ref: dict, checkout: Path) -> dict:
             raise BindingError(str(error)) from error
         if tree != ref["tree"]:
             raise StaleTree(f"current flow-state fingerprint {tree} differs from reviewed tree {ref['tree']}")
-        return {"tree": tree}
+        if "secondary" not in ref:
+            return {"tree": tree}
+        return {"tree": tree, "secondary": bind_secondary(task_id, ref["secondary"], checkout)}
     if kind not in ("spec", "plan"):
         raise BindingError(f"invalid artifact kind {kind!r}")
 

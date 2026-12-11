@@ -60,11 +60,47 @@
         "blob": {"$ref":"#/$defs/gitObject"}
       }
     },
+    "codeRepository": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]{1,7}:code$",
+      "not": {"pattern":"[\\r\\n]"}
+    },
+    "secondary": {
+      "type": "object",
+      "required": ["repository", "commit"],
+      "additionalProperties": false,
+      "properties": {
+        "repository": {"$ref":"#/$defs/codeRepository"},
+        "commit": {"$ref":"#/$defs/gitObject"}
+      }
+    },
+    "boundSecondary": {
+      "type": "object",
+      "required": ["repository", "commit", "tree"],
+      "additionalProperties": false,
+      "properties": {
+        "repository": {"$ref":"#/$defs/codeRepository"},
+        "commit": {"$ref":"#/$defs/gitObject"},
+        "tree": {"$ref":"#/$defs/gitObject"}
+      }
+    },
     "tree": {
       "type": "object",
       "required": ["tree"],
       "additionalProperties": false,
-      "properties": {"tree":{"$ref":"#/$defs/gitObject"}}
+      "properties": {
+        "tree": {"$ref":"#/$defs/gitObject"},
+        "secondary": {"type":"array", "items":{"$ref":"#/$defs/secondary"}, "minItems":1}
+      }
+    },
+    "boundTree": {
+      "type": "object",
+      "required": ["tree"],
+      "additionalProperties": false,
+      "properties": {
+        "tree": {"$ref":"#/$defs/gitObject"},
+        "secondary": {"type":"array", "items":{"$ref":"#/$defs/boundSecondary"}, "minItems":1}
+      }
     },
     "commit": {
       "type": "object",
@@ -186,7 +222,7 @@
       "additionalProperties": false,
       "properties": {"kind":{"$ref":"#/$defs/artifactKind"}, "ref":{}},
       "if": {"properties":{"kind":{"const":"impl"}}},
-      "then": {"properties":{"ref":{"$ref":"#/$defs/tree"}}},
+      "then": {"properties":{"ref":{"$ref":"#/$defs/boundTree"}}},
       "else": {"properties":{"ref":{"$ref":"#/$defs/boundFile"}}}
     },
     "submitted": {

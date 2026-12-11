@@ -11,8 +11,8 @@ from flows.review.render import render_report
 from flows.review.rounds import reservation
 
 from review_fixtures import (
-    FLOW_STATE, GRANT, HUMAN, REPO, attach_decisions, decide, decisions, delegated, notes, record, session, tree_of,
-    relayed_record, submission, write_input,
+    FLOW_STATE, GRANT, HUMAN, REPO, attach_decisions, decide, decisions, delegated, notes, record,
+    secondary_commit, secondary_project, session, tree_of, relayed_record, submission, write_input,
 )
 
 
@@ -221,6 +221,71 @@ def test_the_latest_round_must_have_reviewed_the_working_tree(scratch, project, 
     fix(project, "print('changed after review')\n")
     refused = verdict_note(scratch, project)
     assert refused.returncode == 1 and "fingerprint" in refused.stderr
+
+
+@pytest.fixture
+def corrected_elsewhere(scratch, project):
+    """Round 1 reads the primary tree and a data commit and finds one defect; its fix lands only
+    in data and is dispositioned at the corrected commit (flows-7d1c06)."""
+    other = secondary_project(scratch, project)
+    first, _ = secondary_commit(scratch, other, "value = 1\n")
+    tree = tree_of(scratch, project["checkout"])
+    reviewer = scratch.reviewer(session(1))
+    digest = record(scratch, project, "impl", ref={"tree": tree, "secondary": [first]}, findings=[FINDINGS[1]],
+                    env=reviewer)
+    second, second_tree = secondary_commit(scratch, other, "value = 2\n")
+    dispose(scratch, project, {"digest": digest}, [
+        {**addressed("N1", tree), "revision": {"tree": tree, "secondary": [second]}}])
+    return {"tree": tree, "other": other, "second": second, "second_tree": second_tree, "reviewer": reviewer}
+
+
+def recheck(scratch, project, corrected, **ref):
+    return record(scratch, project, "impl", ref={"tree": corrected["tree"], **ref}, verdict="accept", findings=[],
+                  prior=[], name="recheck.json", env=corrected["reviewer"])
+
+
+def test_a_secondary_correction_needs_a_round_that_reviewed_it(scratch, project, corrected_elsewhere):
+    refused = verdict_note(scratch, project)
+    assert refused.returncode == 1, refused.stdout
+    assert (f"impl round 1: N1 was dispositioned at data:code tree {corrected_elsewhere['second_tree']}, which no "
+            "impl round from 1 on reviewed") in refused.stderr
+    # The same session's re-review of the corrected commit is round 2, and the gate passes.
+    recheck(scratch, project, corrected_elsewhere, secondary=[corrected_elsewhere["second"]])
+    result = verdict_note(scratch, project)
+    assert result.returncode == 0, result.stderr
+    assert notes(scratch, project)[-1].startswith(
+        f"gate: verified tree:{corrected_elsewhere['tree']} — checks: {CHECKS}; review: "
+        "important addressed 1/N1 Retry loses a round; reviewer: ")
+
+
+def test_a_correction_an_earlier_round_reviewed_stays_covered_after_a_later_one(scratch, project,
+                                                                               corrected_elsewhere):
+    """Round 2 read the corrected commit; round 3 reads a still later one. The round 1 disposition
+    is not stale for naming the commit round 2 reviewed."""
+    recheck(scratch, project, corrected_elsewhere, secondary=[corrected_elsewhere["second"]])
+    third, _ = secondary_commit(scratch, corrected_elsewhere["other"], "value = 3\n")
+    record(scratch, project, "impl", ref={"tree": corrected_elsewhere["tree"], "secondary": [third]},
+           verdict="accept", findings=[], prior=[], name="third.json", env=scratch.reviewer(session(3)))
+    result = verdict_note(scratch, project)
+    assert result.returncode == 0, result.stderr
+
+
+def test_a_later_round_of_the_primary_alone_does_not_cover_a_secondary_correction(scratch, project,
+                                                                                    corrected_elsewhere):
+    record(scratch, project, "impl", verdict="accept", findings=[], prior=[], name="primary.json",
+           env=scratch.reviewer(session(2)))
+    refused = verdict_note(scratch, project)
+    assert refused.returncode == 1 and "which no impl round from 1 on reviewed" in refused.stderr
+
+
+def test_the_latest_rounds_secondary_commit_must_still_bind(scratch, project, corrected_elsewhere):
+    second = corrected_elsewhere["second"]
+    recheck(scratch, project, corrected_elsewhere, secondary=[second])
+    commit = second["commit"]
+    (corrected_elsewhere["other"] / ".git" / "objects" / commit[:2] / commit[2:]).unlink()
+    refused = verdict_note(scratch, project)
+    assert refused.returncode == 1 and "impl round 2" in refused.stderr and "data:code" in refused.stderr
+    assert not any(note.startswith("gate: verified") for note in notes(scratch, project))
 
 
 def hand_attach(scratch, project, name, content):

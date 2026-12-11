@@ -6,7 +6,9 @@ from pathlib import Path
 import pytest
 
 from flows.review import artifacts
-from flows.review.artifacts import BindingError, bind_live_file, bind_relayed, bind_revision, refuse_input_in_tree
+from flows.review.artifacts import (
+    BindingError, SecondaryError, bind_live_file, bind_relayed, bind_revision, bind_secondary, refuse_input_in_tree,
+)
 
 
 pytestmark = pytest.mark.usefixtures("binding_environment")
@@ -164,3 +166,41 @@ def test_relayed_binding_rejects_a_different_git_repository_even_if_registry_nam
     monkeypatch.setattr(artifacts, "_project", lambda path, checkout: registered_project)
     with pytest.raises(BindingError, match="registered code repository"):
         bind_relayed(task, commit, other)
+
+
+def test_secondary_commits_bind_to_each_projects_covered_tree(scratch):
+    """A commit in another registered project is fingerprinted there, as a relayed commit is (flows-7d1c06)."""
+    records = scratch.repository("records")
+    scratch.commit(records)
+    checkout, task = scratch.project("alpha", records=records)
+    detached, _ = scratch.project("beta", records=records)
+    file_at(detached / "consumer.py")
+    beta = scratch.commit(detached)
+    in_tree, _ = scratch.project("gamma")
+    file_at(in_tree / "source.py")
+    gamma = scratch.commit(in_tree)
+    bound = bind_secondary(task, [{"repository": "gamma:code", "commit": gamma},
+                                  {"repository": "beta:code", "commit": beta}], checkout)
+    assert bound[0] == {"repository": "beta:code", "commit": beta,
+                        "tree": scratch.git(detached, "rev-parse", f"{beta}^{{tree}}")}
+    assert (bound[1]["repository"], bound[1]["commit"]) == ("gamma:code", gamma)
+    # An in-tree project's task records are outside its covered tree.
+    assert "tasks" in scratch.git(in_tree, "ls-tree", "--name-only", gamma).split()
+    assert scratch.git(in_tree, "ls-tree", "--name-only", bound[1]["tree"]).split() == ["source.py"]
+    tree = scratch.run(checkout, FLOW_STATE, "fingerprint").stdout.strip()
+    ref = {"tree": tree, "secondary": [{"repository": "beta:code", "commit": beta}]}
+    assert bind_revision(task, "impl", ref, checkout) == {"tree": tree, "secondary": [bound[0]]}
+
+
+def test_a_secondary_commit_that_cannot_be_bound_is_refused(scratch):
+    checkout, task = scratch.project("alpha")
+    other, _ = scratch.project("beta")
+    commit = scratch.commit(other)
+    for entry, message in (
+        ({"repository": "alpha:code", "commit": scratch.commit(checkout)}, "the task's own project"),
+        ({"repository": "nosuch:code", "commit": commit}, "nosuch:code"),
+        ({"repository": "beta:code", "commit": "3" * 40}, "beta:code"),
+        ({"repository": "beta:code", "commit": scratch.git(other, "rev-parse", "HEAD^{tree}")}, "is not a commit"),
+    ):
+        with pytest.raises(SecondaryError, match=message):
+            bind_secondary(task, [entry], checkout)

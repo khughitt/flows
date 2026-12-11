@@ -36,7 +36,9 @@ new round; finish an earlier-procedure window under that procedure.
 3. **Correct.** The gate binds to the tree the latest review read, so any
    covered change after it, a minor fix included, needs a review of the new
    tree. Tests show a fix works; the re-review shows a reviewer read the
-   gated tree.
+   gated tree. A fix in another project's repository is named by its commit
+   under `secondary` in the disposition's `revision` and in the re-review's
+   `artifact.ref` (`docs/flow-machine.md`, **Secondary repository revisions**).
    - *Early:* settle every finding before touching code. Important ones go into one
      RED → GREEN fix pass; a minor joins it or is deferred to an open owner.
      A disposition in task records alone needs no re-review. If covered
@@ -173,5 +175,5 @@ You are performing a fresh-context independent code review for task <TASK_ID> in
 Read the raw evidence: the spec/plan/brief, `git diff <BASE_SHA> <TREE_F> --` (a corrective re-review: `git diff <PREV_REVIEWED_TREE> <TREE_F> --`; never `<BASE_SHA>..HEAD`; in-tree, ignore the excluded tasks/, docs/specs/, docs/plans/), tests and receipts, not the implementer's summary.
 Confirm you have a shell, then execute as well as read: hand-trace the hardest assertions, run hostile and boundary inputs and the downstream consumer, try delete/rename/symlink cases where files or hooks are touched, and check every `Review Focus` item.
 Grade by the effect on the user: silence in the spec is not permission, and a defect the plan or spec mandates is still a finding. Name in `limits` any behaviour you declined to judge.
-Write your review as JSON outside the covered tree in the submitted shape of <FLOWS_ROOT>/flow/schemas/review-record.schema.json (`artifact` `{"kind": "impl", "ref": {"tree": "<TREE_F>"}}`; findings with severity critical|important|minor and kind defect|decision; `verdict`, `summary`, `prior` rechecks, `consequences`, `limits` naming what you did not run; omit `round`, `reviewer`, `recorded`, `input_sha256`, `repository`, `blob`), and as your last step run `<FLOWS_ROOT>/bin/review record <TASK_ID> <JSON_PATH>` from <WORKTREE_ABS_PATH>; end with the handoff it prints. If it cannot run, return the saved JSON's path, your `<harness>:<session>`, and why.
+Write your review as JSON outside the covered tree in the submitted shape of <FLOWS_ROOT>/flow/schemas/review-record.schema.json (`artifact` `{"kind": "impl", "ref": {"tree": "<TREE_F>"}}`, the ref adding `"secondary": [{"repository": "<prefix>:code", "commit": "<full commit>"}]` for each commit you also reviewed in another project; findings with severity critical|important|minor and kind defect|decision; `verdict`, `summary`, `prior` rechecks, `consequences`, `limits` naming what you did not run; omit `round`, `reviewer`, `recorded`, `input_sha256`, `repository`, `blob`), and as your last step run `<FLOWS_ROOT>/bin/review record <TASK_ID> <JSON_PATH>` from <WORKTREE_ABS_PATH>; end with the handoff it prints. If it cannot run, return the saved JSON's path, your `<harness>:<session>`, and why.
 ```
