@@ -889,8 +889,12 @@ record), or for a minor `deferred` to an open owner; a user-decider finding also
 decision, whose choice is the user's quoted words or the option they name exactly
 (`choice_source` `words`), with any disposition choice equal to it. A delegated decision
 and a recorder's reading of the user's words are refused, each with its own message.
-The latest round must be non-relayed and its tree must match the current fingerprint;
-secondary revisions are checked as Secondary repository revisions says. The note lists every active round's findings as
+The latest round must be non-relayed and its tree must match the current fingerprint; when
+the tree moved after review (including when an approved live tool committed generated output
+into the covered tree), the refusal points to a re-review of the change since the reviewed
+tree (`skills/flow/nodes/implementing.md`, Correct, which gives the pre-run checks, narrow
+brief, and early-stage exception for generated output). Secondary revisions are checked as
+Secondary repository revisions says. The note lists every active round's findings as
 `<severity> <disposition> [<owner>] <n>/<id> <title>` (critical shown as important;
 commas and semicolons in titles become spaces) and the latest round's reviewer label
 without effort, plus its session; `flow-state check` judges it before it is written.

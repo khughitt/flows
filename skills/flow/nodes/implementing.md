@@ -47,7 +47,8 @@ new round; finish an earlier-procedure window under that procedure.
      RED → GREEN fix pass; a minor joins it or is deferred to an open owner.
      A disposition in task records alone needs no re-review. If covered
      content changed, one scoped re-review of the fix (prompt below) is the
-     next round. A minor defect that re-review raises is deferred to an open
+     next round (a generated-output round below is separate and may follow it).
+     A minor defect that re-review raises is deferred to an open
      owner (a follow-up task, recorded with `review decide`), even when its
      fix is one line: fixing it in place is covered change after the last
      allowed review. A minor decision it raises is settled under Decide. If the re-review leaves an important finding, or other
@@ -57,6 +58,44 @@ new round; finish an earlier-procedure window under that procedure.
      one fix pass for its important findings and one scoped re-review; minors
      are `minor (deferred)` ledger lines with an owner. Round 6 still open:
      park `--waiting-on user --reason decision`.
+   - *Generated output after review:* a tool whose run needs no accepted review
+     first and can be redone (a generator, a formatter, a lockfile refresh)
+     runs in Prepare, so the first review reads its output. A live tool that
+     runs only after acceptance and approval, and commits its output into the
+     covered tree, is followed by one generated-output re-review of that
+     commit. Before the run, two things must be on record:
+     - *Output paths:* every repository-relative path the tool writes in the
+       covered tree. A new approval's pinned artifact names them. For an
+       approval already given whose artifact lacks them, establish the paths
+       without writing (the tool's dry run, its documentation, or the paths of
+       its last output commit) and check that the source applies to this run;
+       map each path to an output the approval's own words cover, and record
+       the paths, their source and that mapping in a task note before the run.
+       The note locates outputs the approval already grants; it grants nothing.
+       If any path maps to no approved output, or the mapping is ambiguous, do
+       not run: revise the artifact to name the paths and ask for approval on
+       the new pin. If the paths cannot be established before the run, do not
+       run: park `--waiting-on user --reason decision`.
+     - *A review round for the output:* early stage, the generated-output
+       round is separate from the one scoped re-review the stage allows, and
+       may follow it. Supported and trial units, it counts within the six
+       (`review: impl round 1..6`), so the round that accepted the tree to run
+       on must be round 5 or earlier; when acceptance came in round 6, do not
+       run and park `--waiting-on user --reason decision`, recommending one
+       further round limited to the generated output over moving the live
+       write to a follow-up task.
+
+     The re-review is a corrective re-review using the existing reviewer
+     prompt below with three additions to its brief: the tree the previous
+     round read; the approval decision, its pinned artifact and the recorded
+     paths with where they are recorded; and the instruction to check that the
+     change since the previous tree touches only those paths, that the record
+     of them precedes the commit, and that the content is what was approved
+     (identifiers, counts, predecessor). A minor defect it raises is deferred
+     to an open owner (a follow-up task, recorded with `review decide`), as
+     for any scoped re-review; a minor decision is settled under Decide. An
+     important finding cannot be fixed in place when the write is live: park
+     `--waiting-on user --reason decision` with a recommendation.
 4. **Decide.** `<flows-root>/bin/review decide <id> impl <round> <file>`
    (`flow/schemas/review-decisions.schema.json`): address critical and
    important findings, or settle a decision finding as `decided` with its

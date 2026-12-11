@@ -736,8 +736,10 @@ def write_verified(task_id, checks, repo, show):
     texts = [gate_finding(history["round"], finding) for history in histories for finding in history["findings"]]
     f = current_fingerprint(repo)
     if latest["revision"]["tree"] != f:
-        raise GateError(f"impl round {latest['round']} reviewed tree {latest['revision']['tree']}, not the current "
-                        f"fingerprint {f}: the gate binds to the tree the reviewer read")
+        reviewed_tree = latest["revision"]["tree"]
+        raise GateError(f"impl round {latest['round']} reviewed tree {reviewed_tree}, not the current "
+                        f"fingerprint {f}: the gate binds to the tree the reviewer read; record a re-review of the "
+                        f"change since {reviewed_tree} (`nodes/implementing.md`, Correct)")
     check_secondary(histories, repo)
     reviewer = latest["reviewer"]
     label = reviewer["label"].split("@", 1)[0] + (f" session:{reviewer['session']}" if "session" in reviewer else "")
