@@ -214,6 +214,13 @@ deadline records `timeout`, and later checks still run within it. Receipts
 written before this distinction may list such a mutant as `killed`; the
 checker still reads them.
 
+Shells and wrappers can report a child signal as 128 plus the signal number.
+The probe reserves exits 130 (SIGINT), 137 (SIGKILL), and 143 (SIGTERM) for
+the same `infra_error` handling as exit 124. The receipt keeps the exit code
+and names the corresponding signal. A numeric exit alone cannot distinguish
+a forwarded signal from a check that deliberately returned that code, so
+checks must use a different status to report test failures.
+
 Discovery, preparation, checks and post-check verification share the
 `budget.max_seconds` monotonic deadline, which defaults to 60 seconds. The
 origin precedes Git discovery. Select the narrowest command covering the

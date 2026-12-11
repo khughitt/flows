@@ -568,6 +568,7 @@ def _output_tail(stdout: str, stderr: str) -> str:
 
 
 WRAPPER_TIMEOUT_EXIT = 124
+WRAPPER_SIGNAL_EXITS = {128 + sig: sig.name for sig in (signal.SIGINT, signal.SIGKILL, signal.SIGTERM)}
 
 
 def _wrapper_timeout_detail(check: str, stdout: str, stderr: str) -> str:
@@ -982,14 +983,17 @@ def _execute_probe_phase(scratch, origin, deadline, kind, subject, command, root
         return finish("infra_error", str(exc) or "probe filesystem worker ended without a result")
 
     row["stage"] = "complete"
+    check = "Unmutated baseline check" if kind == "baseline" else "Check command"
+    if rc == WRAPPER_TIMEOUT_EXIT:
+        return finish("infra_error", _wrapper_timeout_detail(check, stdout, stderr))
+    signal_name = WRAPPER_SIGNAL_EXITS.get(rc)
+    if signal_name is not None:
+        return finish("infra_error", f"{check} exited {rc}, a wrapper status for {signal_name}; "
+                      f"output tail: {_output_tail(stdout, stderr)}")
     if kind == "baseline":
         result = "passed" if rc == 0 else "infra_error"
-        if rc == WRAPPER_TIMEOUT_EXIT:
-            detail = _wrapper_timeout_detail("Unmutated baseline check", stdout, stderr)
-        elif rc != 0:
+        if rc != 0:
             detail = f"Unmutated baseline check failed (exit {rc}); output tail: {_output_tail(stdout, stderr)}"
-    elif rc == WRAPPER_TIMEOUT_EXIT:
-        result, detail = "infra_error", _wrapper_timeout_detail("Check command", stdout, stderr)
     elif kind == "canary":
         result = "loaded" if rc != 0 else "not_loaded"
     elif rc == 0:
