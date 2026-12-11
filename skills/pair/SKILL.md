@@ -275,11 +275,15 @@ launcher exited too.
    with the rejected ones in the spec, unless Bringing the user in applies. Commit with
    `tasks commit`. `peer wait` returns the join, at once if it already happened; without a
    reviewer, `peer send` is refused. While you draft, `peer show <task>` says whether it has
-   joined; once you have a direction, send it in a few lines, so it can read the code ahead.
-4. Send the frozen revision, the kind (`spec` or `plan`), where the user's own words and choices
-   are, what approval stands on (the standing rule, a grant, or the user), the brief (each affected project's stage, the process,
-   the rubric marker, safeguards, named consumers) and what you most want checked. Leave that
-   revision alone while it is under review.
+   joined; once you have a direction, send it in a few lines. Ask the reviewer how observations
+   are bound to sessions, which installed launchers, units or links change on merge, and the
+   exact command that runs the verification gate. Use its answers before freezing the spec.
+4. If the spec cites a verification procedure, name its runnable command or input manifest
+   before freezing the spec. Send the frozen revision, the kind (`spec` or `plan`), where the
+   user's own words and choices are, what approval stands on (the standing rule, a grant, or
+   the user), the brief (each affected project's stage, the process, the rubric marker,
+   safeguards, named consumers) and what you most want checked. Leave that revision alone
+   while it is under review.
 5. On `revise`, read the recorded findings. Address each or answer it with a reason, commit a new
    revision, send it with one line per finding. Answer questions in your own voice.
 6. On an accept, check that the recorded round names the revision you sent. Record what it stands
@@ -319,13 +323,16 @@ pair's impl rounds are its review rounds.
    subagent and review per plan task. Once your direction is set, send it in a few lines (files
    and interfaces you will change), so the reviewer can read the code ahead. `peer send` is
    refused until the reviewer has joined; `peer show <task>` says whether it has.
+   When the writer safeguard applies, you own its evidence: the backup and representative
+   round trip, plus a read check on both installed versions when two hosts share the format.
+   Gather it before sending `impl`, and follow the safeguard's timing before touching real data.
 2. Commit everything; `git status --porcelain` in the worktree prints nothing. If the base branch
    has moved (`git merge-base --is-ancestor <base> HEAD` fails), merge it in, not a rebase, and
    rerun your checks. Then run `flow-state fingerprint` in the worktree.
 3. Send the kind `impl`; the worktree's absolute path and branch; the base commit (the merge
-   base) and the head commit, full; the fingerprint; each check you ran with its result, and any
-   policy skip named as a skip; the brief as in Lead 4, with the code guide and its recorded
-   deviations and, for a planned task, the approved spec and plan revisions; and what you most
+   base) and the head commit, full; the fingerprint; checks and results, including any writer
+   safeguard evidence; policy skips named as skips; the brief as in Lead 4, with the code guide
+   and its recorded deviations and, for a planned task, the approved spec and plan revisions; and what you most
    want checked. Leave the worktree alone while it is under review: any change to a tracked or
    untracked file changes the fingerprint, and the reviewer's record is refused.
 4. On `revise`, as in Lead 5: fix in new commits, then 2 and 3, with one line per finding. A
@@ -340,13 +347,16 @@ pair's impl rounds are its review rounds.
    and when the merge puts nothing live. Live is anything agent sessions use from the main
    checkout, by a link, a unit or its path: a skill, hook, instruction, service, binary or tool.
    `readlink -f` the harness homes' links and units, and count every tool this skill runs from
-   `<flows root>` or `<relay root>`. Otherwise bring the user in for the merge, pinned to the head
-   commit, unless a task grant in the user's words already covers this merge, and go on from 8 on
-   their yes. If the base moves again before you merge, repeat 6, and ask again for a head the
-   user did not see.
+   `<flows root>` or `<relay root>`. An editable consumer makes the merge live only when a tool,
+   hook or service that agent sessions run imports the library from main. Trace the import as
+   you would the other pointers. For a merge that needs approval, bring the user in, pinned to
+   the head commit, unless a task grant in the user's words already covers this merge, and go on
+   from 8 on their yes. If the base moves again before you merge, repeat 6, and ask again for a
+   head the user did not see.
 8. `tasks done <task> "<what landed>"` from the worktree, naming the accepted round's pointer,
    the focused checks, what the policy skipped and any deferral's owner. Then merge locally from
-   the main checkout as the repository's history does, run `tt-report`, remove the worktree under
+   the main checkout as the repository's history does. Rebuild any gitignored output there that
+   consumers read, or note that no rebuild is needed. Run `tt-report`, remove the worktree under
    your usual rules and run `host-load --section session`. Note on the task the merge commit, the
    worktree's removal, any process left running and that nothing was pushed. Update the parent
    and open dependents as the tasks skill says.
@@ -367,11 +377,13 @@ pair's impl rounds are its review rounds.
    ```
 2. Read the revision named with `git show`, not the working file. Judge it against the user's
    request before its own consistency, and a plan against the approved spec revision as well. Read
-   a spec also as the one who must plan from it. What the lead asks you to check does not narrow
-   the reading. In a later round, read a rewritten part whole, against the code it names.
+   a spec also as the one who must plan from it. Flag a cited verification procedure with
+   neither a runnable command nor an input manifest. What the lead asks you to check does not
+   narrow the reading. In a later round, read a rewritten part whole, against the code it names.
    - An implementation: `git -C <worktree> diff <base> <head>` and the files it touches, against
      the user's request and the task's done criteria first, then the approved plan when there is
-     one, and the code guide's checklist for the paths it touches. Run what would settle a
+     one, and the code guide's checklist for the paths it touches. Check that the brief includes
+     the evidence the writer safeguard requires when it applies. Run what would settle a
      finding, such as a focused test, in the worktree with your scratch outside it, and leave
      `git status --porcelain` as you found it. In a later round, read the fix commits and recheck
      each earlier finding, and the whole diff again only where a fix reaches beyond its finding.
