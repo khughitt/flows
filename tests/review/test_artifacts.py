@@ -204,3 +204,27 @@ def test_a_secondary_commit_that_cannot_be_bound_is_refused(scratch):
     ):
         with pytest.raises(SecondaryError, match=message):
             bind_secondary(task, [entry], checkout)
+
+
+def test_a_secondary_project_must_resolve_to_its_own_code_checkout(scratch, monkeypatch):
+    """What tasks answers for the prefix is checked, not assumed: a project with no code
+    checkout, and a checkout that tasks places in another project."""
+    checkout, task = scratch.project("alpha")
+    other, _ = scratch.project("beta")
+    entry = {"repository": "beta:code", "commit": scratch.commit(other)}
+    resolved = artifacts._resolve("beta", checkout)
+    monkeypatch.setattr(artifacts, "_resolve", lambda prefix, checkout: {**resolved, "root": None})
+    with pytest.raises(SecondaryError, match="project beta has no registered code checkout"):
+        bind_secondary(task, [entry], checkout)
+    monkeypatch.setattr(artifacts, "_resolve", lambda prefix, checkout: {**resolved, "root": str(checkout)})
+    with pytest.raises(SecondaryError, match="is registered to project alpha"):
+        bind_secondary(task, [entry], checkout)
+
+
+def test_relayed_binding_takes_only_a_full_commit_id(scratch):
+    """An abbreviation Git would resolve is still not the commit the review named."""
+    checkout, task = scratch.project("alpha")
+    commit = scratch.commit(checkout)
+    assert bind_relayed(task, commit, checkout)["tree"]
+    with pytest.raises(BindingError, match="expected a full reviewed commit ID"):
+        bind_relayed(task, commit[:12], checkout)

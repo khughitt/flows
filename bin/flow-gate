@@ -691,8 +691,6 @@ def check_secondary(task_id: str, histories: list[dict], repo: Path) -> None:
                         f"`secondary` names commit {entry['commit']}")
     latest = histories[-1]
     stored = latest["revision"].get("secondary", [])
-    if not stored:
-        return
     try:
         current = bind_secondary(task_id, stored, repo)
     except BindingError as e:

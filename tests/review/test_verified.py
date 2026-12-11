@@ -288,6 +288,22 @@ def test_the_latest_rounds_secondary_commit_must_still_bind(scratch, project, co
     assert not any(note.startswith("gate: verified") for note in notes(scratch, project))
 
 
+def test_a_stored_secondary_tree_its_commit_no_longer_reads_as_is_refused(scratch, project):
+    """The stored tree is what the round is keyed on; the gate reads the commit again."""
+    other = secondary_project(scratch, project)
+    entry, tree = secondary_commit(scratch, other, "value = 1\n")
+    record(scratch, project, "impl", ref={"tree": tree_of(scratch, project["checkout"]), "secondary": [entry]},
+           verdict="accept", findings=[], prior=[], env=scratch.reviewer(session(1)))
+    stored, = (Path(item["path"]) for item in scratch.show(project["checkout"], project["task"])["files"]
+               if item["name"] == "review-impl-1.json")
+    assert tree in stored.read_text()
+    stored.write_text(stored.read_text().replace(tree, "e" * 40))
+    refused = verdict_note(scratch, project)
+    assert refused.returncode == 1, refused.stdout
+    assert f"stored data:code tree {'e' * 40} for commit {entry['commit']}, which now reads as tree {tree}" \
+        in refused.stderr
+
+
 def hand_attach(scratch, project, name, content):
     path = scratch.root / "hand" / name
     path.parent.mkdir(exist_ok=True)
