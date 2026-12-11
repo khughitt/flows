@@ -1350,6 +1350,61 @@ def test_run_probe_isolates_source_and_bytecode_on_sigterm_and_same_size_guard(t
     assert list(sigterm_tmp.glob("flow-probe-*")) == []
 
 
+def _processes_naming(text: str) -> list[str]:
+    """Live processes whose command line mentions text (zombies have an empty one)."""
+    found = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            raw = (entry / "cmdline").read_bytes()
+        except OSError:
+            continue
+        if text.encode() in raw:
+            found.append(f"{entry.name}: {raw.replace(bytes(1), b' ').decode(errors='replace')}")
+    return found
+
+
+def test_run_probe_killed_by_its_caller_leaves_no_process_behind(tmp_path):
+    """A caller's timeout SIGKILLs run-probe; its session-leader workers and check must not outlive it."""
+    repo = tmp_path / "repo"
+    env = _init_isolated_git_repo(repo, tmp_path)
+    (repo / "m.py").write_text("def f(ready):\n    if ready:\n        return 1\n    return 0\n")
+    _git_out(["add", "m.py"], repo, env)
+    _git_out(["commit", "-qm", "fixture"], repo, env)
+    started = tmp_path / "check_started"
+    check = tmp_path / "slow_check.py"
+    check.write_text(f"import pathlib, time\npathlib.Path({str(started)!r}).write_text('1')\ntime.sleep(60)\n")
+    probe_tmp = tmp_path / "probe_tmp"
+    probe_tmp.mkdir()
+    proc = subprocess.Popen(
+        [sys.executable, str(SCRIPT), "run-probe", "--task", "flows-152e2d",
+         "--base", _git_out(["rev-parse", "HEAD"], repo, env), "--head-tree", _git_out(["write-tree"], repo, env),
+         "--no-git-diff", "--file", "m.py", "--output", str(tmp_path / "receipt.json"), "--timeout-s", "120",
+         "--", sys.executable, str(check)],
+        cwd=repo, env={**env, "TMPDIR": str(probe_tmp)},
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 30
+        while not started.exists() and proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert started.exists(), "baseline check did not start within 30s"
+        assert len(_processes_naming(str(tmp_path))) >= 3, "expected run-probe, its phase worker and the check"
+    finally:
+        proc.kill()  # what subprocess.run does when its timeout expires
+        proc.wait()
+    deadline = time.monotonic() + 10
+    while (left := _processes_naming(str(tmp_path))) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    for line in left:  # do not leak them into the host if the assertion fails
+        try:
+            os.killpg(int(line.split(":")[0]), signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    assert left == []
+
+
 def test_run_probe_rejects_broken_baseline_and_infra_exit_codes(tmp_path):
     repo = tmp_path / "repo"
     env = _init_isolated_git_repo(repo, tmp_path)
@@ -1648,7 +1703,7 @@ def test_probe_timing_links_an_early_timeout_to_unstarted_mutants(tmp_path, monk
     calls = []
 
     def controlled_run(command, cwd, child_env, deadline, *, on_started):
-        on_started(now[0])
+        on_started(now[0], None)
         calls.append(round(deadline - now[0], 3))
         if len(calls) < 4:
             now[0] += 0.1
@@ -1788,7 +1843,8 @@ def test_probe_protected_recipe_runs_copied_check_in_hydrated_worktree(tmp_path,
         "--uv-cache-dir", str(cache), "--disposition", "deferred_with_reason: fixture failure",
         "--", "sh", str(wrapper),
     ]
-    result = subprocess.run(command, cwd=worktree, env=env, text=True, capture_output=True)
+    # just, tt and a venv per phase: past the default 10 s under host load.
+    result = subprocess.run(command, cwd=worktree, env=env, text=True, capture_output=True, timeout=60)
     assert output.is_file(), (result.stdout, result.stderr)
     receipt = json.loads(output.read_text())
     assert fg.check_stochastic_receipt(receipt) == []
