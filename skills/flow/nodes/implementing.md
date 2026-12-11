@@ -23,12 +23,16 @@ new round; finish an earlier-procedure window under that procedure.
 1. **Prepare.** Before dispatching the reviewer, run
    `git merge-base --is-ancestor <base> HEAD` against the base branch tip.
    If it has moved ahead, merge it into the task branch without rebasing.
-   Rerun the checks on the tree you will gate, make the final wording and
-   formatting pass, settle every case a test names, and sweep both the
-   change and its neighbours for any pattern you fixed in one place: each
-   left for the reviewer buys a round. For direct
+   Make the final wording and formatting pass, settle every case a test
+   names, and sweep both the change and its neighbours for any pattern you
+   fixed in one place: each left for the reviewer buys a round. For direct
    work, record 3–5 task-specific failure modes or boundary inputs in Review
-   Focus before verification and pin a test to each.
+   Focus before verification and pin a test to each. When the stochastic
+   probe applies (below), run it next, on the tree the review will read, and
+   kill its survivors there: their tests then land in the reviewed tree,
+   while a probe run after an accepted review turns each kill into covered
+   change that needs another round. Then rerun the checks on the tree you
+   will gate.
 2. **Review.** Give the reviewer (prompt below) the `fingerprint` tree. It
    publishes its round with `<flows-root>/bin/review record <id> <file>`
    before you act (else record its JSON with `--fallback-for
@@ -43,8 +47,12 @@ new round; finish an earlier-procedure window under that procedure.
      RED → GREEN fix pass; a minor joins it or is deferred to an open owner.
      A disposition in task records alone needs no re-review. If covered
      content changed, one scoped re-review of the fix (prompt below) is the
-     next round. If it leaves an important finding, or more covered change is
-     needed, park `--waiting-on user --reason decision` with a recommendation.
+     next round. A minor defect that re-review raises is deferred to an open
+     owner (a follow-up task, recorded with `review decide`), even when its
+     fix is one line: fixing it in place is covered change after the last
+     allowed review. A minor decision it raises is settled under Decide. If the re-review leaves an important finding, or other
+     covered change cannot wait for a follow-up, park `--waiting-on user
+     --reason decision` with a recommendation.
    - *Supported, trial units:* up to 6 reviews (`review: impl round 1..6`); each round is
      one fix pass for its important findings and one scoped re-review; minors
      are `minor (deferred)` ledger lines with an owner. Round 6 still open:
@@ -66,6 +74,12 @@ verified gate**) instead closes on its checks with `--defer-review`; the
 gate says `review: deferred to <parent-id>`, which is not a review.
 
 ### Stochastic probe (`stochastic-receipt`)
+
+Run the probe in Prepare, before the first review is dispatched, on the tree
+that review will read: each survivor's RED → GREEN test is covered change, and
+made after a review it needs a further round. A corrective fix pass does not
+rerun it: the fix's own RED → GREEN tests cover the guards it changes, and the
+Prepare receipt stands.
 
 For Python parser, state reducer, validator, CLI contract or store reader
 changes, probe `if`/`elif` guards in regular files in `<f>` (`ast_if_guard_disable_v1`).
