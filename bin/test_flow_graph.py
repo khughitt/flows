@@ -762,7 +762,7 @@ def test_skill_contains_embedded_templates(graph):
     assert "git diff <PREV_REVIEWED_TREE> <TREE_F> --" in review
     assert "### Fresh-Context Code Reviewer Prompt" in review
     assert "Python" in review
-    assert "ast_if_guard_disable_v1" in review
+    assert "ast_if_guard_disable_v2" in review
     assert "Non-Python changes use targeted manual breaks" in review
     assert "(1 killed, 1 equivalent_or_redundant, pool e4c321dc)" in review
     assert "retro: [<step>]" in instructions["verified"]
@@ -891,6 +891,160 @@ def test_enumerate_guard_mutations_and_run_probe_kills_and_restores_files(tmp_pa
     assert doc["status"] == "complete"
     assert doc["budget"]["effective_k"] == 2
     assert [o["result"] for o in doc["outcomes"]] == ["killed", "killed"]
+
+
+def test_multi_line_guards_enter_the_pool_when_any_condition_line_changes(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "flow" / "schemas").mkdir(parents=True)
+    (repo / "flow" / "schemas" / "stochastic-receipt.schema.json").write_text(
+        (ROOT / "flow" / "schemas" / "stochastic-receipt.schema.json").read_text()
+    )
+    gate = repo / "gate.py"
+    template = (
+        "def gate(a, b, c, d):\n"
+        "    if a and b:\n"
+        "        return 'both'\n"
+        "    if (\n"
+        "        a\n"
+        "        or {or_term}\n"
+        "    ):\n"
+        "        return 'open'\n"
+        "    elif (d and\n"
+        "          {and_term}):\n"
+        "        return 'side'\n"
+        "    return 'shut'\n"
+    )
+    gate.write_text(template.format(or_term="b", and_term="b"))
+    check = repo / "check_gate.py"
+    check.write_text(
+        "import gate\n"
+        "assert gate.gate(1, 1, 0, 0) == 'both', 'FAIL: test_both'\n"
+        "assert gate.gate(0, 0, 1, 0) == 'open', 'FAIL: test_open'\n"
+        "assert gate.gate(0, 0, 0, 1) == 'side', 'FAIL: test_side'\n"
+        "assert gate.gate(0, 0, 0, 0) == 'shut', 'FAIL: test_shut'\n"
+    )
+    env = _init_isolated_git_repo(repo, tmp_path)
+    _git_out(["add", "-A"], repo, env)
+    _git_out(["commit", "-qm", "base"], repo, env)
+    base = _git_out(["rev-parse", "HEAD"], repo, env)
+    # Only continuation lines of the two multi-line conditions change.
+    head_source = template.format(or_term="c", and_term="not b")
+    gate.write_text(head_source)
+    _git_out(["add", "-A"], repo, env)
+    _git_out(["commit", "-qm", "head"], repo, env)
+    tree = _git_out(["write-tree"], repo, env)
+
+    cands = fg.enumerate_guard_mutations(["gate.py"], repo, base, tree)
+    assert [c["id"] for c in cands] == ["gate.py:4:a or c", "gate.py:9:d and (not b)"]
+    assert [c["location"] for c in cands] == ["gate.py:4", "gate.py:9"]
+    assert [c["span"] for c in cands] == [[4, 6], [9, 10]]
+    assert cands[0]["mutation"] == {"before": "if ( a or c", "after": "if ( False"}
+    assert cands[1]["mutation"] == {"before": "elif (d and not b):", "after": "elif (False):"}
+    for cand in cands:
+        with fg._mutated_probe_file(repo, cand):
+            mutant = gate.read_text()
+        compile(mutant, "gate.py", "exec")
+        assert mutant.count("False") == 1
+    assert gate.read_text() == head_source
+
+    # The whole file: the unchanged single-line guard keeps its v1 id and mutation.
+    whole = fg.enumerate_guard_mutations(["gate.py"], repo, base, tree, diff_scope=False)
+    assert [c["id"] for c in whole] == ["gate.py:2:a and b", "gate.py:4:a or c", "gate.py:9:d and (not b)"]
+    assert whole[0]["mutation"] == {"before": "if a and b:", "after": "if False:"}
+    assert whole[0]["span"] == [2, 2]
+
+    out_path = tmp_path / "receipt.json"
+    r = subprocess.run(
+        [sys.executable, str(SCRIPT), "run-probe", "--task", "flows-8271d5", "--base", base,
+         "--head-tree", tree, "--output", str(out_path), "--k", "5", "--timeout-s", "30",
+         "--", sys.executable, str(check)],
+        cwd=repo, text=True, capture_output=True,
+    )
+    assert (r.returncode, r.stdout.strip()) == (0, "ok"), r.stderr + r.stdout
+    assert gate.read_text() == head_source
+    doc = json.loads(out_path.read_text())
+    assert fg.check_stochastic_receipt(doc, root=ROOT) == []
+    assert doc["pool"]["rule"] == fg.GUARD_POOL_RULE
+    assert doc["pool"]["rule"].startswith("ast_if_guard_disable_v2:")
+    assert doc["pool"]["ordered_candidates"] == ["gate.py:4:a or c", "gate.py:9:d and (not b)"]
+    assert doc["status"] == "complete"
+    assert sorted((o["location"], o["result"]) for o in doc["outcomes"]) == [
+        ("gate.py:4", "killed"), ("gate.py:9", "killed"),
+    ]
+
+
+def test_guard_spans_follow_python_line_numbering_and_byte_offsets(tmp_path):
+    repo = tmp_path / "repo"
+    env = _init_isolated_git_repo(repo, tmp_path)
+    source = (
+        "LABEL = '→'\n"
+        "\x0c\n"
+        "def f(a, b):\r\n"
+        "    if (  # → é\r\n"
+        "        a == '→' or\r\n"
+        "        b):  # trailing\r\n"
+        "        return 1\n"
+        "    if a and \\\n"
+        "            b == 'é':\n"
+        "        return 2\n"
+        "    return 0\n"
+    )
+    (repo / "m.py").write_bytes(source.encode("utf-8"))
+    _git_out(["add", "-A"], repo, env)
+    _git_out(["commit", "-qm", "fixture"], repo, env)
+    base = _git_out(["rev-parse", "HEAD"], repo, env)
+    tree = _git_out(["write-tree"], repo, env)
+
+    cands = fg.enumerate_guard_mutations(["m.py"], repo, base, tree, diff_scope=False)
+    assert [(c["id"], c["span"]) for c in cands] == [
+        ("m.py:4:a == '→' or b", [4, 6]),
+        ("m.py:8:a and b == 'é'", [8, 9]),
+    ]
+    assert cands[0]["mutation"] == {
+        "before": "if (  # → é a == '→' or b):  # trailing",
+        "after": "if (  # → é False):  # trailing",
+    }
+    assert cands[1]["mutation"] == {"before": "if a and \\ b == 'é':", "after": "if False:"}
+    expected = {
+        cands[0]["id"]: source.replace("a == '→' or\r\n        b):", "False):"),
+        cands[1]["id"]: source.replace("a and \\\n            b == 'é':", "False:"),
+    }
+    for cand in cands:
+        with fg._mutated_probe_file(repo, cand):
+            mutant = (repo / "m.py").read_bytes().decode("utf-8")
+        assert mutant == expected[cand["id"]]
+        compile(mutant, "m.py", "exec")
+    assert (repo / "m.py").read_bytes() == source.encode("utf-8")
+
+
+def test_diff_scope_maps_git_line_numbers_past_a_lone_carriage_return(tmp_path):
+    # Git counts lines at LF only; the AST also ends a line at a lone CR.
+    repo = tmp_path / "repo"
+    env = _init_isolated_git_repo(repo, tmp_path)
+    template = (
+        "X = 1  # old\rY = 2\n"
+        "def f(a, b):\n"
+        "    if {cond}:\n"
+        "        return 1\n"
+        "    if (a or\n"
+        "            {term}):\n"
+        "        return 2\n"
+        "    return 0\n"
+    )
+    mod = repo / "m.py"
+    mod.write_bytes(template.format(cond="a", term="b").encode("utf-8"))
+    _git_out(["add", "-A"], repo, env)
+    _git_out(["commit", "-qm", "base"], repo, env)
+    base = _git_out(["rev-parse", "HEAD"], repo, env)
+    for cond, term, expected in (
+        ("b", "b", ["m.py:4:b"]),
+        ("a", "not b", ["m.py:6:a or not b"]),
+    ):
+        mod.write_bytes(template.format(cond=cond, term=term).encode("utf-8"))
+        _git_out(["add", "-A"], repo, env)
+        tree = _git_out(["write-tree"], repo, env)
+        cands = fg.enumerate_guard_mutations(["m.py"], repo, base, tree)
+        assert [c["id"] for c in cands] == expected
 
 
 def test_run_probe_empty_pool_and_survived_or_timeout_handling(tmp_path):
@@ -1961,7 +2115,7 @@ def test_canary_and_mutation_refuse_a_copy_that_differs_from_the_covered_blob(tm
     target = tmp_path / "m.py"
     target.write_bytes(b"if x:\n    pass\n")
     stale = hashlib.sha1(b"blob 3\0old").hexdigest()
-    candidate = {"file": "m.py", "blob": stale, "lineno": 1, "mutated_line": "if False:\n"}
+    candidate = {"file": "m.py", "blob": stale, "span": [1, 1], "mutated_text": "if False:\n"}
     for rewrite in (fg._canary_probe_file(tmp_path, "m.py", stale), fg._mutated_probe_file(tmp_path, candidate)):
         with pytest.raises(ValueError, match="probe target differs from covered blob: m.py"):
             with rewrite:

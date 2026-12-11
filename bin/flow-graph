@@ -29,6 +29,7 @@ from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, nullcontext
 import hashlib
 import importlib.util
+from itertools import accumulate
 import json
 import multiprocessing
 import os
@@ -452,10 +453,19 @@ def _tree_entries(root: Path, tree: str, deadline: float | None = None) -> Itera
             yield os.fsdecode(name), mode, oid
 
 
+GUARD_POOL_RULE = ("ast_if_guard_disable_v2: Python AST if/elif guard condition "
+                   "(single- or multi-line) replaced with False")
+
+
 def enumerate_guard_mutations(
     files: list[str | Path], root: Path, base_commit: str, head_tree: str, *, diff_scope: bool = True,
 ) -> list[dict]:
-    """Select single-line Python guards from regular blobs in the covered Git tree."""
+    """Select Python if/elif guards from regular blobs in the covered Git tree.
+
+    A candidate's span runs from the guard's if/elif line through the last line of its
+    condition; the mutant replaces exactly those lines with mutated_text. Under diff scope
+    a guard is selected when any line of that span is an added line, counting lines as Git does.
+    """
     if not re.fullmatch(r"[0-9a-f]{40}", head_tree) or _probe_git(root, "cat-file", "-t", head_tree) != b"tree\n":
         raise ValueError("--head-tree must name the covered Git tree object")
     if not re.fullmatch(r"[0-9a-f]{40}", base_commit):
@@ -487,32 +497,39 @@ def enumerate_guard_mutations(
         except (UnicodeDecodeError, SyntaxError):
             continue
 
-        lines = src.splitlines(keepends=True)
+        lines = _source_lines(src)
+        # Git numbers lines at LF only; the AST also ends a line at a lone CR.
+        git_line = list(accumulate((line.endswith("\n") for line in lines[:-1]), initial=1))
         if_nodes = [
             n
             for n in ast.walk(tree)
             if isinstance(n, ast.If)
             and not (isinstance(n.test, ast.Constant) and isinstance(n.test.value, bool))
-            and getattr(n.test, "lineno", None) == n.lineno
-            and getattr(n.test, "end_lineno", None) == n.lineno
+            and getattr(n.test, "lineno", None) is not None
+            and getattr(n.test, "end_lineno", None) is not None
             and getattr(n.test, "col_offset", None) is not None
             and getattr(n.test, "end_col_offset", None) is not None
-            and (changed_lines is None or n.lineno in changed_lines)
+            and n.lineno <= n.test.lineno <= n.test.end_lineno
         ]
         if_nodes.sort(key=lambda n: (n.lineno, n.col_offset))
 
         for node in if_nodes:
-            if not (1 <= node.lineno <= len(lines)):
+            first, last = node.lineno, node.test.end_lineno
+            if not (1 <= first and last <= len(lines)):
                 continue
-            orig_line = lines[node.lineno - 1]
-            orig_bytes = orig_line.encode("utf-8")
-            start_b = node.test.col_offset
-            end_b = node.test.end_col_offset
+            if changed_lines is not None and changed_lines.isdisjoint(
+                    range(git_line[first - 1], git_line[last - 1] + 1)):
+                continue
+            span_lines = [line.encode("utf-8") for line in lines[first - 1:last]]
+            # AST column offsets are UTF-8 byte offsets within their own line.
+            start_b = sum(map(len, span_lines[:node.test.lineno - first])) + node.test.col_offset
+            end_b = sum(map(len, span_lines[:last - first])) + node.test.end_col_offset
+            orig_bytes = b"".join(span_lines)
             if not (0 <= start_b < end_b <= len(orig_bytes)):
                 continue
-            mutated_bytes = orig_bytes[:start_b] + b"False" + orig_bytes[end_b:]
-            mutated_line = mutated_bytes.decode("utf-8")
-            if mutated_line == orig_line:
+            orig_text = orig_bytes.decode("utf-8")
+            mutated_text = (orig_bytes[:start_b] + b"False" + orig_bytes[end_b:]).decode("utf-8")
+            if mutated_text == orig_text:
                 continue
             cond_str = ast.unparse(node.test)
             cid = f"{rel}:{node.lineno}:{cond_str}"
@@ -524,14 +541,24 @@ def enumerate_guard_mutations(
                     "id": cid,
                     "file": rel,
                     "blob": entries[rel],
-                    "lineno": node.lineno,
+                    "span": [first, last],
                     "location": f"{rel}:{node.lineno}",
-                    "mutation": {"before": orig_line.strip(), "after": mutated_line.strip()},
-                    "mutated_line": mutated_line,
+                    "mutation": {"before": _joined_source(orig_text), "after": _joined_source(mutated_text)},
+                    "mutated_text": mutated_text,
                 }
             )
 
     return candidates
+
+
+def _source_lines(text: str) -> list[str]:
+    """Lines as Python numbers them: only \\r\\n, \\r and \\n end a line (str.splitlines also splits on \\f and others)."""
+    return re.findall(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+\Z", text)
+
+
+def _joined_source(text: str) -> str:
+    """The span's source lines, each stripped, joined with single spaces."""
+    return " ".join(line.strip() for line in text.splitlines() if line.strip())
 
 
 def _extract_failing_check(output: str, fallback: str) -> str:
@@ -641,8 +668,9 @@ def _run_bounded_command(
 
 def _mutated_probe_file(sandbox: Path, candidate: dict):
     def mutate(original: bytes) -> bytes:
-        lines = original.decode("utf-8").splitlines(keepends=True)
-        lines[candidate["lineno"] - 1] = candidate["mutated_line"]
+        lines = _source_lines(original.decode("utf-8"))
+        first, last = candidate["span"]
+        lines[first - 1:last] = [candidate["mutated_text"]]
         return "".join(lines).encode("utf-8")
     return _rewritten_probe_file(sandbox, candidate["file"], candidate["blob"], mutate)
 
@@ -1169,7 +1197,7 @@ def run_probe(
         "base_commit": base_commit, "head_tree": head_tree, "corpus_basis": None,
         "mechanism": "randomized_sample",
         "pool": {"kind": "guard_mutations",
-                 "rule": "ast_if_guard_disable_v1: single-line Python AST if/elif guard condition replaced with False",
+                 "rule": GUARD_POOL_RULE,
                  "ordered_candidates": selection["pool"], "ordered_candidates_ref": None,
                  "pool_sha256": selection["digest"]},
         "budget": {"requested_k": requested_k, "effective_k": len(chosen), "max_seconds": max_seconds,

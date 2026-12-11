@@ -157,7 +157,7 @@ rerun it: the fix's own RED → GREEN tests cover the guards it changes, and the
 Prepare receipt stands.
 
 For Python parser, state reducer, validator, CLI contract or store reader
-changes, probe `if`/`elif` guards in regular files in `<f>` (`ast_if_guard_disable_v1`).
+changes, probe `if`/`elif` guards, single- or multi-line, in regular files in `<f>` (`ast_if_guard_disable_v2`).
 Non-Python changes use targeted manual breaks.
 `~/.agents/bin/flow-graph run-probe --task <id> --base <base-sha> --head-tree <f> --output <dir>/stochastic-receipt.json [--file <rel-path> ...] [--timeout-s <seconds>] [--uv-cache-dir DIR] -- <test-cmd>`
 (defaults: k 3, 60 s, `$0.00`). Choose the narrowest focused command covering
