@@ -227,8 +227,21 @@ def test_the_latest_round_must_have_reviewed_the_working_tree(scratch, project, 
     dispose(scratch, project, reviewed)
     accept(scratch, project)
     fix(project, "print('changed after review')\n")
+    moved = tree_of(scratch, project["checkout"])
+    assert moved != reviewed["tree"]
+    before = notes(scratch, project)
     refused = verdict_note(scratch, project)
-    assert refused.returncode == 1 and "fingerprint" in refused.stderr
+    assert refused.returncode == 1
+    assert (f"impl round 2 reviewed tree {reviewed['tree']}, not the current fingerprint {moved}: "
+            f"the gate binds to the tree the reviewer read; record a re-review of the change since "
+            f"{reviewed['tree']} (`nodes/implementing.md`, Correct)") in refused.stderr, refused.stderr
+    assert notes(scratch, project) == before
+
+    # Following the named route: a re-review of the moved tree lets the gate pass.
+    accept(scratch, project, name="generated.json")
+    result = verdict_note(scratch, project)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == f"verified tree:{moved}"
 
 
 @pytest.fixture

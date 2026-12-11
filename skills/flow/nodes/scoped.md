@@ -16,7 +16,7 @@ experimental and pre-release work the early one.
 
 | Obligation | Supported, and trial units | Experimental and pre-release |
 | --- | --- | --- |
-| Corrective review rounds | up to 6 reviews per gate | one review and at most one scoped re-review (**The verified gate from review records** in `nodes/implementing.md`) |
+| Corrective review rounds | up to 6 reviews per gate (includes any generated-output round) | one review and at most one scoped re-review, plus one generated-output re-review after an approved live write (**The verified gate from review records** in `nodes/implementing.md`) |
 | A step child's `verified` gate | its own fresh review | its own checks; the parent's whole-branch review covers it (**Children's verified gate** in `nodes/planned.md`) |
 | Plan-workspace ledger | required (**Execution Setup** in `nodes/planned.md`) | optional; without one, rulings (with `Why:` and `Cost:`) and deferred minors go in task notes |
 | Builder Check and Plan Reviewer | kept | kept |
