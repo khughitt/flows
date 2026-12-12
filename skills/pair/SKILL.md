@@ -1,6 +1,6 @@
 ---
 name: pair
-description: Use when the user starts this session as one half of a pair on a task ("pair on <task>, lead" with an optional "start <harness> <model> <effort>", or "pair on <task>, reviewer"), or when resuming a pair run with another Claude Code or Codex session.
+description: Use when the user starts this session as one half of a pair on a task ("pair on <task>, lead" with an optional "start <harness> <model> <effort>", or "pair on <task>, reviewer"), or when resuming a pair run with another Claude Code, Codex, agy or pi session.
 ---
 
 # pair
@@ -13,12 +13,14 @@ so (Lead 2).
 
 The user's line names your role and usually the task. Ask for a missing role, and as reviewer
 for a missing task. A lead whose line names no task may choose one as its usual rules do; Lead 1
-then gives the user the reviewer's line. Both sessions must be Claude Code or Codex.
+then gives the user the reviewer's line. Each session must be Claude Code, Codex, agy or pi.
 
 An attended lead can start its reviewer when the user gives the full kickoff line, for example
 `pair on <task>, lead, start codex gpt-6.2-astra high`. Use `codex` or `claude` as the harness
 and the model and effort the user names. Confirm any missing or unsupported value before
-launching. With the ordinary `lead` line, the user opens the reviewer session.
+launching. With the ordinary `lead` line, the user opens the reviewer session. Only a Claude
+Code or Codex lead can start a reviewer, and only a Claude Code or Codex one: an agy or pi
+session joins a pair through the ordinary lines.
 
 ## Commands
 
@@ -64,6 +66,11 @@ After an interruption or a compaction, read before you act: `peer show <task>` p
     command can reach Relay's 25-minute timeout.
   - Codex: `peer wait <task>`, then one blocking empty `write_stdin` at its longest, in an
     exec cell that starts `// @exec: {"yield_time_ms": 3600000}`.
+  - agy: `peer wait <task>` as a background `run_command` (a short `WaitMsBeforeAsync`,
+    `IsDaemon` false), then end the turn. Its exit wakes an interactive session. Run every
+    `peer` command from the root conversation, never from a subagent.
+  - pi: `peer wait <task>` as one foreground call of pi's own bash tool, with no timeout.
+    A `!` command resolves no session (`MISSING_HINT`).
 - **Act on the exit.** 0 is a message or the join. 5 is a timeout: run the same wait again, also
   while the other side waits on the user, until your own turn limit stops you. From the second
   timeout in a row with nothing said about the user, tell the user in one line that the peer is
