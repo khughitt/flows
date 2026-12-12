@@ -410,6 +410,7 @@ def test_a_round_recorded_before_the_gate_is_named_with_its_recovery(scratch, pr
     assert f"{named} recorded before the current gate opened" in refused.stderr, refused.stderr
     assert f"it records as impl round {count + 1}" in refused.stderr
     assert "--fallback-for claude-code:<agentId>" in refused.stderr
+    assert "from a reviewer session that has not already recorded a review of this tree" in refused.stderr
 
 
 def test_no_active_round_and_bad_checks_are_refused(scratch, project):

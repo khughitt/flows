@@ -908,7 +908,9 @@ flow-gate, and a note-only round, a marker without a record and a record without
 note are refused. With no active round, an impl round recorded before the last gate
 note (a review recorded before `gate: implementing`, say) is named in the refusal: it
 belongs to the earlier state and never counts, and a fresh review of the current tree
-recorded in the current window is the recovery. Each finding's latest disposition must be `addressed`, `decided` for a
+recorded in the current window is the recovery. The duplicate check spans every window, so
+that review comes from a reviewer session that has not already recorded a review of this
+tree. Each finding's latest disposition must be `addressed`, `decided` for a
 decision finding of any severity (written as `addressed`; the choice stays in the review
 record), or for a minor `deferred` to an open owner; a user-decider finding also needs the human's
 decision, whose choice is the user's quoted words or the option they name exactly

@@ -621,7 +621,8 @@ def complete_rounds(show: dict) -> list[int]:
                      else f"impl rounds {', '.join(map(str, earlier))} were")
             raise GateError(f"no impl round since the current gate opened: {named} recorded before the current "
                             "gate opened, and a round from an earlier state never counts here. Review the current "
-                            "tree afresh and record that review with `review record` (a Claude Code reviewer "
+                            "tree afresh, from a reviewer session that has not already recorded a review of this "
+                            "tree, and record that review with `review record` (a Claude Code reviewer "
                             "subagent with `--fallback-for claude-code:<agentId>`, the agent id from its Agent "
                             f"result); it records as impl round {rounds.round_reserved(show, 'impl') + 1}")
         raise GateError("no impl round since the current gate opened; record the review with `review record` first")

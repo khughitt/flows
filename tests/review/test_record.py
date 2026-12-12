@@ -356,6 +356,10 @@ def test_sibling_claude_reviewers_collide_and_record_by_agent_id(scratch, projec
     second = json.loads(attached(scratch.show(checkout, task), "review-impl-2.json"))
     assert second["reviewer"]["session"] == "claude-code:a2b3c4"
     assert second["recorded"]["recorder"]["session"] == "claude-code:c1"
+    replaced = write_input(scratch, {**document, "summary": "The same agent, revised."}, "replaced.json")
+    own = scratch.review(checkout, "record", task, replaced, "--fallback-for", "claude-code:a2b3c4", env=claude)
+    assert own.returncode == 1 and "claude-code:a2b3c4 already recorded" in own.stderr, own.stderr
+    assert "sibling Claude" not in own.stderr and "--fallback-for" not in own.stderr
 
 
 def test_without_a_session_the_digest_alone_identifies_a_retry(scratch, project):

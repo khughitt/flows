@@ -104,13 +104,16 @@ def _bind(task_id, kind, ref, checkout, relay):
         raise refusal(f"{error}. This review was never recorded: {route}") from error
 
 
-def _refuse_duplicate(stored, bound, reviewer):
+def _refuse_duplicate(stored, bound, reviewer, mode):
+    """One reviewer session cannot replace its own review of a revision. Only a Claude Code
+    self record can be a sibling subagent under the parent's session; a fallback already
+    names its reviewer, so the agent-id route is no way past this refusal."""
     session = reviewer.get("session")
     if session is None:
         return
     for review in stored:
         if review.session == session and review.revision == rounds.revision_key(bound):
-            why = f"; {SIBLINGS}" if reviewer["harness"] == "claude-code" else ""
+            why = f"; {SIBLINGS}" if reviewer["harness"] == "claude-code" and mode == "self" else ""
             raise RejectedReview(f"{session} already recorded {render.address(review.document)} for this revision "
                           f"with different input; review not recorded{why}")
 
@@ -275,7 +278,7 @@ def _record(task_id, submitted, raw, checkout, mode, recorder, reviewer, show=No
             _refuse_note_only(task_id, snapshot)
         if bound is None:
             bound = _bind(task_id, kind, submitted["artifact"]["ref"], checkout, relay)
-        _refuse_duplicate(stored, bound, reviewer)
+        _refuse_duplicate(stored, bound, reviewer, mode)
         round_no = rounds.round_reserved(snapshot, kind) + 1
         document = _build(submitted, bound, round_no, input_sha256, mode, recorder, reviewer, relay)
         notes = _notes(document)
