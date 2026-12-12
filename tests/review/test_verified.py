@@ -399,6 +399,20 @@ def test_rounds_without_a_complete_typed_record_are_refused(scratch, project, da
     assert refused.returncode == 1 and message in refused.stderr, refused.stderr
 
 
+@pytest.mark.parametrize("count, named", [(1, "impl round 1 was"), (2, "impl rounds 1, 2 were")])
+def test_a_round_recorded_before_the_gate_is_named_with_its_recovery(scratch, project, count, named):
+    for n in range(1, count + 1):
+        record(scratch, project, "impl", verdict="accept", findings=[], prior=[], name=f"early-{n}.json",
+               env=scratch.reviewer(session(n)))
+    scratch.tasks(project["checkout"], "note", project["task"], "gate: implementing .worktrees/fix")
+    refused = verdict_note(scratch, project)
+    assert refused.returncode == 1, refused.stderr
+    assert f"{named} recorded before the current gate opened" in refused.stderr, refused.stderr
+    assert f"it records as impl round {count + 1}" in refused.stderr
+    assert "--fallback-for claude-code:<agentId>" in refused.stderr
+    assert "from a reviewer session that has not already recorded a review of this tree" in refused.stderr
+
+
 def test_no_active_round_and_bad_checks_are_refused(scratch, project):
     refused = verdict_note(scratch, project)
     assert refused.returncode == 1 and "no impl round" in refused.stderr

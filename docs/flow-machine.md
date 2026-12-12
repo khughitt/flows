@@ -740,6 +740,22 @@ grammar, and publishes `round-<kind>-<n>.json`, `review-<kind>-<n>.json` and
 handoff ending in `files:review-<kind>-<n>.json sha256:<record sha256>`. A collision
 retries from the retry check, at most three times.
 
+### Claude Code reviewer subagents
+
+A Claude Code subagent inherits its parent's `CLAUDE_CODE_SESSION_ID`, so every reviewer
+subagent a controller dispatches records as the controller's session. Their second review
+of one revision is then a changed submission from the same session, and `record` refuses
+it; the refusal names the route below. Until Claude Code gives a subagent its own identity
+(relay-d519ef), the reviewer subagent returns its JSON path and the controller records
+each round itself with `review record <task> <file> --fallback-for
+claude-code:<agentId>`, where `<agentId>` is the agent id the Agent tool's result
+reports for that subagent. Each subagent is then its own reviewer session: one subagent
+still cannot replace its own review of a revision, and a sibling's review of the same
+tree records as the next round. The controller records this way without asking the
+user for each round. The agent id is the
+controller's report, not an observation: the record credits the bare `claude-code`
+harness and keeps the controller as its recorder.
+
 ### Secondary repository revisions
 
 A combined implementation review can read a commit in another registered project, such as
@@ -889,7 +905,12 @@ the impl rounds after the last parsed `gate:` note (`FS.parse_note(text).kind ==
 `attached:` ledger note, or a `review: impl round <n>` note. Each must be a complete
 typed record with its note: an old verdict round is finished with the pre-cutover
 flow-gate, and a note-only round, a marker without a record and a record without a
-note are refused. Each finding's latest disposition must be `addressed`, `decided` for a
+note are refused. With no active round, an impl round recorded before the last gate
+note (a review recorded before `gate: implementing`, say) is named in the refusal: it
+belongs to the earlier state and never counts, and a fresh review of the current tree
+recorded in the current window is the recovery. The duplicate check spans every window, so
+that review comes from a reviewer session that has not already recorded a review of this
+tree. Each finding's latest disposition must be `addressed`, `decided` for a
 decision finding of any severity (written as `addressed`; the choice stays in the review
 record), or for a minor `deferred` to an open owner; a user-decider finding also needs the human's
 decision, whose choice is the user's quoted words or the option they name exactly

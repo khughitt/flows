@@ -6,6 +6,9 @@ For a task that owns its worktree, once `flow-state` says `scoped` and before
 code or a planned spec, create, lock and hydrate `.worktrees/<id>` (global Git). Move the claim
 (`tasks -C .worktrees/<id> start <id>`). Record `retained:` as Retention-1
 JSON (`"version":1`) per `~/.agents/skills/references/retained-item-records.md`.
+On the direct path, write `gate: implementing <worktree>` as soon as the
+worktree exists, before any code or review: a review recorded earlier sits in
+the `scoped` window and never counts toward the verified gate.
 Run the direct baseline now. The rest of this fragment applies to planned work.
 
 ### What follows the stage
