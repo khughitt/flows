@@ -220,6 +220,34 @@ test "$one_cmd" != "$patched" || { echo "Inspect the recipe import prefix" >&2; 
 exec just --set one_cmd "$patched" test-one "$copy/tests/test_feature.py"
 ```
 
+Test setup that resolves its checkout through Git, such as a `conftest.py`
+running `git rev-parse` from its own `__file__`, cannot load from the Git-less
+copy: the baseline fails and every outcome is `infra_error`. Keep the test
+paths in the task worktree and put the copy's source root first on the import
+path. In the first wrapper, end with these lines, naming your own source root
+(`$copy/python/src`, for example):
+
+```sh
+export PYTHONPATH="$copy/src"
+exec just test-one tests/test_feature.py
+```
+
+In the second, keep `PROBE_COPY_SRC`, set the same `export` line and replace
+`"$copy/tests/test_feature.py"` with `tests/test_feature.py`. A pytest
+`pythonpath` setting puts the worktree's entries ahead of `PYTHONPATH`. When it
+names the source root, add `-o pythonpath="$copy/src"` after `test-one`,
+listing the copy's path for each source entry.
+
+A `loaded` canary on a sampled source file shows that at least one path in the
+check loaded it from the copy; `not_loaded` can mean the worktree's source or
+an editable install won. A test that reaches source by its own path, such as a
+subprocess running a worktree script, runs the unmutated file and can report a
+false `survived_behavior_change`. The copied test files do not run, so mutants
+in them go unexercised: their canaries report `not_loaded` and their candidates
+`infra_error`. Pass `--file <src-rel-path>` for each source file to keep them
+out of the sample. The runner does not re-verify the worktree's tests against
+`<f>`, so leave them unedited while the probe runs.
+
 For uv-based recipes, pass `--uv-cache-dir /absolute/warm-cache` before
 the command separator. Check the named cache and the worktree's pinned
 environment before the sample. For a project recipe like sci's, in its

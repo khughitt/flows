@@ -1756,7 +1756,8 @@ def test_probe_publishes_receipt_atomically_on_write_failure(tmp_path, monkeypat
     assert list(tmp_path.glob(".previous.json.*")) == []
 
 
-@pytest.mark.parametrize("mode", ["valid", "wrong_import", "caught", "missing_mapping", "missing_environment"])
+@pytest.mark.parametrize("mode", ["valid", "wrong_import", "caught", "missing_mapping", "missing_environment",
+                                  "git_copy", "git_worktree", "git_worktree_test_file"])
 def test_probe_protected_recipe_runs_copied_check_in_hydrated_worktree(tmp_path, mode):
     repo = tmp_path / "source"
     env = _init_isolated_git_repo(repo, tmp_path)
@@ -1787,7 +1788,10 @@ def test_probe_protected_recipe_runs_copied_check_in_hydrated_worktree(tmp_path,
     (repo / "src/guard.py").write_text("def value(flag):\n    if flag:\n        return 1\n    return 0\n")
     (repo / "checks").mkdir()
     (repo / "checks/check.py").write_text(
-        "import os, pathlib, sys\n"
+        "import os, pathlib, subprocess, sys\n"
+        "if sys.argv[2].startswith('git'):\n"
+        "    subprocess.run(['git', '-C', str(pathlib.Path(__file__).resolve().parent),\n"
+        "                    'rev-parse', '--git-common-dir'], check=True)\n"
         "assert pathlib.Path(sys.prefix) == pathlib.Path.cwd() / '.venv'\n"
         "assert pathlib.Path(os.environ['HOME']).joinpath('.config/tasks/projects.toml').is_file()\n"
         f"assert os.environ['HOME'] != {env['HOME']!r}\n"
@@ -1821,6 +1825,7 @@ def test_probe_protected_recipe_runs_copied_check_in_hydrated_worktree(tmp_path,
         "one_cmd=$(printf '%s\\n' \"$one_cmd\" | sed 's/PYTHONPATH=\"src:/PYTHONPATH=\"$PROBE_COPY_SRC:/')\n"
         'set -- --set one_cmd "$one_cmd"\n'
     ) if mode != "wrong_import" else 'set --\n'
+    check = "checks/check.py" if mode.startswith("git_worktree") else '"$copy/checks/check.py"'
     wrapper.write_text(
         'set -eu\n'
         'copy=$(cd .. && pwd)\n'
@@ -1830,16 +1835,17 @@ def test_probe_protected_recipe_runs_copied_check_in_hydrated_worktree(tmp_path,
         "p=json.load(sys.stdin)[\"project\"] or {}; print(p.get(\"prefix\") if p.get(\"registered\") else \"\")')\n"
         'test "$project" = fixture || { echo "missing worktree registration for fixture" >&2; exit 4; }\n'
         'test -x .venv/bin/python || { echo "missing hydrated fixture environment" >&2; exit 4; }\n'
-        'export PYTHONPATH="$copy/src:$copy"\n'
+        + ('export PYTHONPATH="$copy/src"\n' if mode.startswith("git_worktree") else
+           'export PYTHONPATH="$copy/src:$copy"\n')
         + command_override
-        + f'exec just "$@" test-one "$copy/checks/check.py" "$copy" {mode}\n'
+        + f'exec just "$@" test-one {check} "$copy" {mode}\n'
     )
     output = tmp_path / "receipt.json"
     command = [
         sys.executable, str(SCRIPT), "run-probe", "--task", "flows-209eba",
         "--base", _git_out(["rev-parse", "HEAD"], worktree, env),
         "--head-tree", _git_out(["write-tree"], worktree, env), "--no-git-diff",
-        "--file", "src/guard.py", "--cwd", "checks", "--output", str(output),
+        "--file", "checks/check.py" if mode == "git_worktree_test_file" else "src/guard.py", "--cwd", "checks", "--output", str(output),
         "--uv-cache-dir", str(cache), "--disposition", "deferred_with_reason: fixture failure",
         "--", "sh", str(wrapper),
     ]
@@ -1849,7 +1855,17 @@ def test_probe_protected_recipe_runs_copied_check_in_hydrated_worktree(tmp_path,
     receipt = json.loads(output.read_text())
     assert fg.check_stochastic_receipt(receipt) == []
     baseline = receipt["execution"]["phases"][1]
+    if mode == "git_worktree_test_file":
+        assert baseline["result"] == "passed", receipt["outcomes"]
+        assert [c["result"] for c in receipt["canaries"]] == ["not_loaded"]
+        assert {o["result"] for o in receipt["outcomes"]} == {"infra_error"}
+        return
     outcome, = receipt["outcomes"]
+    if mode == "git_copy":
+        assert baseline["result"] == "infra_error"
+        assert "Unmutated baseline check failed" in outcome["rationale"]
+        assert baseline["child"]["exit_code"] != 0
+        return
     if mode in {"missing_mapping", "missing_environment"}:
         assert baseline["result"] == "infra_error"
         assert ("missing worktree registration" if mode == "missing_mapping" else
@@ -1859,7 +1875,7 @@ def test_probe_protected_recipe_runs_copied_check_in_hydrated_worktree(tmp_path,
     assert receipt["execution"]["registration"]["records"] == str(records)
     assert baseline["launch"]["env"]["UV_CACHE_DIR"] == str(cache)
     assert baseline["result"] == "passed", outcome
-    if mode == "valid":
+    if mode in {"valid", "git_worktree"}:
         assert (receipt["canaries"][0]["result"], outcome["result"]) == ("loaded", "killed")
     else:
         assert (receipt["canaries"][0]["result"], outcome["result"]) == ("not_loaded", "infra_error")
