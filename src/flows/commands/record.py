@@ -29,8 +29,10 @@ ROUTES = {
     "secondary": "name a commit that is present in that project's registered code repository",
 }
 OVERRIDE = re.compile(r"arm: \S+ (?:—|–|--|-) override: .+$")
-SIBLINGS = ("sibling Claude subagents share their parent's session, so a second review of one "
-            "revision from that session collides until relay binds each subagent (relay-d519ef)")
+SIBLINGS = ("sibling Claude subagents share their parent's session, so a second review of one revision "
+            "from that session collides; the controller records each reviewer subagent's round with "
+            "`review record --fallback-for claude-code:<agentId>`, the agent id from its Agent result, "
+            "until relay binds each subagent (relay-d519ef)")
 
 
 def _snapshot(task_id, kind, show=None):

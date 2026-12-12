@@ -390,6 +390,25 @@
         "revision": null,
         "reference": "nodes[id=scoped] and outgoing edges"
       }
+    },
+    {
+      "prose_sha256": "f67a50aea7fce0da311f839c1c4822adc0bae4e41fb610be097be3a92e3d37cb",
+      "contract_sha256": "6bbe17fb04aaf7362abb5485c546cbd5f21c0e2bc83fbf60382559a9c4e021d6",
+      "inputs_sha256": "0b3f5014c7bcfc651c1c514b389d499356bee49403661db85a79f9dfc569e221",
+      "prose_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "skills/flow/nodes/scoped.md",
+        "revision": null,
+        "reference": "node scoped fragment"
+      },
+      "contract_locator": {
+        "kind": "git",
+        "owner": "flows",
+        "path": "skills/flow/flow.json",
+        "revision": null,
+        "reference": "nodes[id=scoped] and outgoing edges"
+      }
     }
   ],
   "events": [

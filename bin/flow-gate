@@ -615,6 +615,15 @@ def complete_rounds(show: dict) -> list[int]:
     """The active impl rounds, each a complete typed record with its review note (design: R3-5)."""
     active = rounds.active_impl_rounds(show, rounds.gate_opened(notes_of(show["task"])))
     if not active:
+        earlier = sorted(rounds.active_impl_rounds(show, 0))
+        if earlier:
+            named = (f"impl round {earlier[0]} was" if len(earlier) == 1
+                     else f"impl rounds {', '.join(map(str, earlier))} were")
+            raise GateError(f"no impl round since the current gate opened: {named} recorded before the current "
+                            "gate opened, and a round from an earlier state never counts here. Review the current "
+                            "tree afresh and record that review with `review record` (a Claude Code reviewer "
+                            "subagent with `--fallback-for claude-code:<agentId>`, the agent id from its Agent "
+                            f"result); it records as impl round {rounds.round_reserved(show, 'impl') + 1}")
         raise GateError("no impl round since the current gate opened; record the review with `review record` first")
     for n, evidence in sorted(active.items()):
         where = f"impl round {n}"

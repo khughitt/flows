@@ -335,20 +335,27 @@ def test_fallback_credits_the_reviewer_harness_and_keeps_the_recorder(scratch, p
         assert bad.returncode == 2, invalid
 
 
-def test_sibling_claude_reviewers_collide_and_are_told_why(scratch, project):
-    checkout, task, spec = project["checkout"], project["task"], project["spec"]
+def test_sibling_claude_reviewers_collide_and_record_by_agent_id(scratch, project):
+    checkout, task = project["checkout"], project["task"]
     claude = {**scratch.env, "CLAUDE_CODE_SESSION_ID": "c1", "TASKS_AGENT": "claude-code/claude-opus-5-5",
               "FLOW_GATE_TASKS": scratch.executable}
     del claude["CODEX_THREAD_ID"]
-    document = submission(task, "spec", file_ref(spec, SPEC))
+    document = submission(task, "impl", {"tree": tree_of(scratch, checkout)})
     result = scratch.review(checkout, "record", task, write_input(scratch, document), env=claude)
     assert result.returncode == 0, result.stderr
-    record = json.loads(attached(scratch.show(checkout, task), "review-spec-1.json"))
+    record = json.loads(attached(scratch.show(checkout, task), "review-impl-1.json"))
     assert record["reviewer"] == {"harness": "claude-code", "session": "claude-code:c1", "label": "claude-code"}
     assert record["recorded"]["recorder"]["stamp"] == "claude-code/claude-opus-5-5"
-    changed = write_input(scratch, {**document, "verdict": "accept"}, "sibling.json")
-    refused = scratch.review(checkout, "record", task, changed, env=claude)
+    sibling = write_input(scratch, {**document, "verdict": "accept", "findings": []}, "sibling.json")
+    refused = scratch.review(checkout, "record", task, sibling, env=claude)
     assert refused.returncode == 1 and "sibling Claude" in refused.stderr
+    assert "--fallback-for claude-code:<agentId>" in refused.stderr, refused.stderr
+    by_agent = scratch.review(checkout, "record", task, sibling, "--fallback-for", "claude-code:a2b3c4", env=claude)
+    assert by_agent.returncode == 0, by_agent.stderr
+    assert by_agent.stdout.startswith(f"recorded {task} impl 2")
+    second = json.loads(attached(scratch.show(checkout, task), "review-impl-2.json"))
+    assert second["reviewer"]["session"] == "claude-code:a2b3c4"
+    assert second["recorded"]["recorder"]["session"] == "claude-code:c1"
 
 
 def test_without_a_session_the_digest_alone_identifies_a_retry(scratch, project):

@@ -36,7 +36,11 @@ new round; finish an earlier-procedure window under that procedure.
 2. **Review.** Give the reviewer (prompt below) the `fingerprint` tree. It
    publishes its round with `<flows-root>/bin/review record <id> <file>`
    before you act (else record its JSON with `--fallback-for
-   <harness>:<session>`).
+   <harness>:<session>`). Under Claude Code a reviewer subagent shares your
+   session: its brief replaces the prompt's last step with returning its JSON
+   path, and you record each round with `--fallback-for
+   claude-code:<agentId>`, the id its Agent result gives
+   (`docs/flow-machine.md`, **Claude Code reviewer subagents**).
 3. **Correct.** The gate binds to the tree the latest review read, so any
    covered change after it, a minor fix included, needs a review of the new
    tree. Tests show a fix works; the re-review shows a reviewer read the
